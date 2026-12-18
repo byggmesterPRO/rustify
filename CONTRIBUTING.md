@@ -28,6 +28,8 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
+Every pull request runs the same three checks on Linux, macOS and Windows, with read-only permissions and no secrets.
+
 For changes to commands, agent handoff or verification, run the integration tests too. They create temporary Git projects and use local adapters. No model account is needed.
 
 ```sh

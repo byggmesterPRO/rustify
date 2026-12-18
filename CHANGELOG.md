@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Added an option to stop after one coding tool attempt on CLI and HTTP ports.
+- Added checks that run formatting, Clippy and the tests on Linux, macOS and Windows for every pull request.
 - Added the MIT license to desktop packaging and documented how to contribute and report security issues.
 - CLI run reports now show how many duplicate inputs the recorder omitted.
 
