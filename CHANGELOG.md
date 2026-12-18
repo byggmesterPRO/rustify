@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added the short Git commit and a warning about staged, unstaged and untracked files under the chosen project.
 - Added the MIT license to desktop packaging and documented how to contribute and report security issues.
 
 ## [0.2.0](https://github.com/erkamyaman/rustify/releases/tag/v0.2.0)
