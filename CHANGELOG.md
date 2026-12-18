@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added text marks (Done, Now, Failed, Skipped, Pending) to the workflow stage strip so each step is readable without color.
 - Added the MIT license to desktop packaging and documented how to contribute and report security issues.
 
 ## [0.2.0](https://github.com/erkamyaman/rustify/releases/tag/v0.2.0)
