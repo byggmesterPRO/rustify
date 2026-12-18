@@ -1,6 +1,6 @@
 [package]
 name = "rustify-ra"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -11,5 +11,15 @@ rfd = "0.18"
 serde_json = "1"
 tempfile = "3"
 shlex = "2"
+ureq = {version = "3", features = ["json"]}
 dirs = "7"
 image = {version = "0.25", default-features=false, features=["png"]}
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+iced_test = "0.14"

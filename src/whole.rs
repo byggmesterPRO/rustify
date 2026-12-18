@@ -11,7 +11,7 @@ pub enum Scope {
 }
 
 fn command(exe: &Path, cwd: &Path) -> Command {
-    let mut c = Command::new(exe);
+    let mut c = process(exe);
     c.current_dir(cwd)
         .env("PATH", tool_path())
         .stdin(Stdio::null());
@@ -20,9 +20,13 @@ fn command(exe: &Path, cwd: &Path) -> Command {
 
 fn execute(cmd: &mut Command, log: &mut fs::File, stage: &str) -> io::Result<Vec<u8>> {
     writeln!(log, "\n{stage}")?;
-    let out = cmd
-        .output()
-        .map_err(|e| io::Error::other(format!("{stage}: {e}")))?;
+    let out = run_tracked(cmd).map_err(|e| {
+        if stop_requested() {
+            e
+        } else {
+            io::Error::other(format!("{stage}: {e}"))
+        }
+    })?;
     log.write_all(&out.stderr)?;
     if !out.status.success() {
         log.write_all(&out.stdout)?;
@@ -101,7 +105,8 @@ pub fn first_mismatch(report: &Value) -> Option<String> {
 }
 
 fn agent(form: &Form, work: &Path, prompt: &str, log: &fs::File) -> io::Result<()> {
-    let mut cmd = command(Path::new(&form.agent), work);
+    let exe = which(&form.agent).unwrap_or_else(|| PathBuf::from(&form.agent));
+    let mut cmd = command(&exe, work);
     if !form.custom {
         match form.agent.as_str() {
             "claude" => {
@@ -128,7 +133,7 @@ fn agent(form: &Form, work: &Path, prompt: &str, log: &fs::File) -> io::Result<(
         .stderr(log.try_clone()?)
         .spawn()?;
     let sent = child.stdin.take().unwrap().write_all(prompt.as_bytes());
-    let status = child.wait()?;
+    let status = wait_tracked(child)?.status;
     sent?;
     if !status.success() {
         return Err(io::Error::other("Coding tool stopped. Check run.log."));
@@ -171,7 +176,11 @@ fn migrate(form: &Form, root: &Path, tool: &Path, args: &[String]) -> io::Result
     }
     let inputs = form.inputs.trim();
     if !inputs.is_empty() {
-        let path = source.join(inputs).canonicalize()?;
+        let Ok(path) = source.join(inputs).canonicalize() else {
+            return Err(io::Error::other(
+                "Choose a committed JSONL file inside the project.",
+            ));
+        };
         if !path.starts_with(source.canonicalize()?) || !path.is_file() {
             return Err(io::Error::other(
                 "Choose a committed JSONL file inside the project.",
@@ -302,18 +311,18 @@ fn migrate(form: &Form, root: &Path, tool: &Path, args: &[String]) -> io::Result
         agent(form, &work, &prompt, &log)?;
         let build = root.join(format!("build-{turn}"));
         fs::create_dir(&build)?;
-        let out = command(&cargo, &work)
-            .args([
-                "build",
-                "--release",
-                "--manifest-path",
-                "rust-port/Cargo.toml",
-                "--bin",
-                "rustify-app",
-                "--target-dir",
-            ])
-            .arg(&build)
-            .output()?;
+        let mut out = command(&cargo, &work);
+        out.args([
+            "build",
+            "--release",
+            "--manifest-path",
+            "rust-port/Cargo.toml",
+            "--bin",
+            "rustify-app",
+            "--target-dir",
+        ])
+        .arg(&build);
+        let out = run_tracked(&mut out)?;
         log.write_all(&out.stderr)?;
         if !out.status.success() {
             if turn == attempts {
@@ -342,9 +351,14 @@ fn migrate(form: &Form, root: &Path, tool: &Path, args: &[String]) -> io::Result
             fs::write(path, bytes)?;
         }
         fs::copy(build.join("release/rustify-app"), check.join("rustify-app"))?;
-        let replay = command(tool, &check)
-            .args(["app", "replay", ".", "--json", "--build", "./rustify-app"])
-            .output()?;
+        let replay = run_tracked(command(tool, &check).args([
+            "app",
+            "replay",
+            ".",
+            "--json",
+            "--build",
+            "./rustify-app",
+        ]))?;
         log.write_all(&replay.stderr)?;
         fs::write(check.join("result.json"), &replay.stdout)?;
         let report = parse_report(&replay.stdout, &["total", "passed", "skipped", "failures"])
@@ -539,7 +553,7 @@ http.server.HTTPServer(('127.0.0.1',int(os.environ['PORT'])),Server).serve_forev
             ],
         ] {
             assert!(
-                Command::new("git")
+                process("git")
                     .current_dir(&src)
                     .args(args)
                     .status()
@@ -675,5 +689,22 @@ fn main(){
             "uncommitted"
         );
         assert!(!src.join("rust").exists());
+    }
+
+    #[test]
+    fn missing_inputs_file_reports_clear_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("source")).unwrap();
+        let form = Form {
+            scope: Scope::Cli,
+            inputs: "missing.jsonl".into(),
+            ..Default::default()
+        };
+        let err = migrate(&form, root, Path::new("rust-anything"), &[]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Choose a committed JSONL file inside the project."
+        );
     }
 }
