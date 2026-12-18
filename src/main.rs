@@ -2525,6 +2525,32 @@ fn measure(
     Ok(m)
 }
 
+// A linked worktree keeps a `.git` file instead of a folder. Cloning it copies the
+// commit that worktree has checked out, not the commit of the repository it belongs to.
+fn clone_project(source: &Path, repo: &Path) -> Result<(), String> {
+    let output = process("git")
+        .args(["clone", "--no-local", "--depth=1", "--no-tags", "--"])
+        .arg(source)
+        .arg(repo)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Git clone failed. {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).into_owned())
+    }
+}
+
+fn head_exists(dir: &Path) -> bool {
+    process("git")
+        .current_dir(dir)
+        .args(["rev-parse", "--verify", "-q", "HEAD"])
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
 fn snapshot(dir: &Path) -> String {
     let git = |args: &[&str]| {
         process("git")
@@ -3099,22 +3125,16 @@ impl Form {
         {
             return Err("This repository has no commit yet. Run git add -A, then git commit -m \"First commit\", and choose it again.".into());
         }
+        if source.join(".git").is_file() && !head_exists(&source) {
+            return Err("Git cannot read this linked worktree. Its main repository may have moved or been removed. Run git worktree repair there, or choose another folder.".into());
+        }
         fs::create_dir_all(dest).map_err(|e| e.to_string())?;
         let dir = tempfile::Builder::new()
             .prefix("port-")
             .tempdir_in(dest)
             .map_err(|e| e.to_string())?;
         let repo = dir.path().join("source");
-        let output = process("git")
-            .args(["clone", "--no-local", "--depth=1", "--no-tags", "--"])
-            .arg(source)
-            .arg(&repo)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("Git clone failed. {e}"))?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-        }
+        clone_project(&source, &repo)?;
         if !repo.join(".git/HEAD").is_file()
             || !process("git")
                 .current_dir(&repo)
@@ -3405,6 +3425,77 @@ mod tests {
         snapshot(d);
         assert_eq!(git(&["status", "--porcelain"]), before);
     }
+    fn fixture_git(dir: &Path, args: &[&str]) -> String {
+        let o = process("git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8(o.stdout).unwrap()
+    }
+
+    #[test]
+    fn linked_worktree_supplies_the_run_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let main = root.path().join("main");
+        fs::create_dir(&main).unwrap();
+        fixture_git(&main, &["init", "-q"]);
+        fs::write(main.join("a.txt"), "a").unwrap();
+        fixture_git(&main, &["add", "."]);
+        fixture_git(&main, &["commit", "-qm", "parent commit"]);
+        let linked = root.path().join("linked");
+        fixture_git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                linked.to_str().unwrap(),
+                "-b",
+                "other",
+            ],
+        );
+        fs::write(linked.join("b.txt"), "b").unwrap();
+        fixture_git(&linked, &["add", "."]);
+        fixture_git(&linked, &["commit", "-qm", "linked commit"]);
+        assert!(linked.join(".git").is_file());
+        let short = |dir: &Path| fixture_git(dir, &["rev-parse", "--short", "HEAD"]);
+        assert_ne!(short(&main), short(&linked));
+        assert!(
+            snapshot(&linked).starts_with(&format!("Testing commit {}.", short(&linked).trim()))
+        );
+        let copy = root.path().join("copy");
+        clone_project(&linked, &copy).unwrap();
+        assert!(copy.join("b.txt").is_file());
+        assert_eq!(
+            fixture_git(&copy, &["log", "-1", "--format=%s"]).trim(),
+            "linked commit"
+        );
+        let form = Form {
+            source: Some(linked.clone()),
+            workload: "fixture-workload".into(),
+            trusted: true,
+            ..Default::default()
+        };
+        let ports = root.path().join("ports");
+        fs::remove_dir_all(&main).unwrap();
+        let err = form
+            .launch(&ports, &root.path().join("no-such-tool"))
+            .unwrap_err();
+        assert!(err.contains("linked worktree"), "{err}");
+    }
+
     #[test]
     fn shareable_summary_keeps_only_stage_counts_and_speed() {
         let data = json!({
