@@ -104,6 +104,13 @@ rust-anything diff ../../target/typescript-score
 
 The replay exits with status `0` and reports `3/3 cases match`. To see a failure, change `unwrap_or(2.0)` to `unwrap_or(3.0)` in the **generated crate's** `src/port.rs`, then rerun both commands. The replay exits with status `1` and reports `2/3 cases match`: `score(5)` expected `7` but got `8`. Restore `unwrap_or(2.0)` and rebuild to make the replay pass again. The example only verifies these three calls; it does not switch the original TypeScript to Rust.
 
+### Replay a Ruby function with a local adapter
+
+The [Ruby example](../examples/ruby/README.md) shows how a local executable
+receives a prompt, updates a bridge and handles a second attempt. Replay
+`nil`, an empty string and a name against a deliberately incorrect port,
+then verify the correction with the same three cases.
+
 ## Choose a handoff
 
 Select DeepSeek to prepare a task for manual sharing. No DeepSeek request is made. Use Task only for Gemini or Antigravity. Read the task and remove any private material before sharing it.
