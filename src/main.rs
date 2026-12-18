@@ -1397,16 +1397,44 @@ impl Form {
         let status = child
             .wait()
             .map_err(|e| format!("{e} in {}", folder.display()))?;
-        let data = fs::File::open(folder.join("report.json"))
-            .ok()
-            .and_then(|f| serde_json::from_reader(f).ok())
-            .unwrap_or_default();
+        let shown = report_text(status.success(), &folder.join("report.json"));
         Ok(format!(
-            "{}\nFiles and run.log in {}",
-            summary(status.success(), &data),
+            "{shown}\nFiles and run.log in {}",
             folder.display()
         ))
     }
+}
+
+fn report_text(ok: bool, path: &Path) -> String {
+    match read_report(path, &["stage"]) {
+        Ok(data) => summary(ok, &data),
+        Err(why) => format!("No verified result. {why}"),
+    }
+}
+
+fn read_report(path: &Path, need: &[&str]) -> Result<serde_json::Value, String> {
+    let bytes = fs::read(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "The report was not written. Check run.log.".to_string(),
+        _ => format!("The report could not be read: {e}. Check run.log."),
+    })?;
+    parse_report(&bytes, need)
+}
+
+fn parse_report(bytes: &[u8], need: &[&str]) -> Result<serde_json::Value, String> {
+    let data: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|e| format!("The report is malformed or cut off ({e}). Check run.log."))?;
+    let missing: Vec<_> = need
+        .iter()
+        .copied()
+        .filter(|k| data.get(k).is_none())
+        .collect();
+    if !data.is_object() || !missing.is_empty() {
+        return Err(format!(
+            "The report is incomplete, missing {}. Check run.log.",
+            missing.join(", ")
+        ));
+    }
+    Ok(data)
 }
 
 fn summary(ok: bool, data: &serde_json::Value) -> String {
@@ -1671,6 +1699,32 @@ mod tests {
         assert_eq!(counts("0/0 cases matched"), None);
         assert_eq!(counts("9/8 cases matched"), None);
         assert_eq!(counts("not a result"), None);
+    }
+    #[test]
+    fn explain_unusable_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.json");
+        let why = |p: &Path| {
+            let shown = report_text(true, p);
+            assert_eq!(shown, report_text(false, p));
+            assert!(shown.starts_with("No verified result. "), "{shown}");
+            assert!(!shown.contains("Verif"));
+            shown
+        };
+        assert!(why(&path).contains("not written"));
+        fs::write(&path, r#"{"stage":"on","cases":3,"mat"#).unwrap();
+        assert!(why(&path).contains("malformed"));
+        fs::write(&path, "").unwrap();
+        assert!(why(&path).contains("malformed"));
+        for body in ["{}", r#"{"cases":3}"#, "[1]", "7"] {
+            fs::write(&path, body).unwrap();
+            assert!(why(&path).contains("incomplete, missing stage."), "{body}");
+        }
+        fs::write(&path, r#"{"stage":"on","cases":3,"matched":3}"#).unwrap();
+        let data = read_report(&path, &["stage"]).unwrap();
+        assert!(summary(true, &data).contains("3/3"));
+        assert!(summary(false, &data).starts_with("No verified"));
+        assert!(parse_report(br#"{"total":1}"#, &["total", "passed"]).is_err());
     }
     #[test]
     fn never_report_a_false_pass() {

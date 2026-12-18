@@ -333,7 +333,8 @@ fn migrate(form: &Form, root: &Path, tool: &Path, args: &[String]) -> io::Result
             .output()?;
         log.write_all(&replay.stderr)?;
         fs::write(check.join("result.json"), &replay.stdout)?;
-        let report: Value = serde_json::from_slice(&replay.stdout)?;
+        let report = parse_report(&replay.stdout, &["total", "passed", "skipped", "failures"])
+            .map_err(io::Error::other)?;
         let passed = replay.status.success()
             && matched(&report, n)
             && report["build"] == json!(["./rustify-app"]);
