@@ -1,5 +1,6 @@
 //! Local desktop frontend for Rust Anything.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod assess;
 mod display;
 mod whole;
 use display::{Display, Family};
@@ -20,6 +21,10 @@ fn main() -> iced::Result {
                 found: scan(),
                 ra_version: ra_version(),
                 runs: ports_dir().map(|d| load_runs(&d)).unwrap_or_default(),
+                assess: assess::State {
+                    key: assess::load_key(),
+                    ..Default::default()
+                },
                 ..Default::default()
             }
             .load_layout()
@@ -430,6 +435,7 @@ impl Form {
     fn view(&self) -> Element<'_, Message> {
         let body = match self.page {
             Page::Port => self.port_page(),
+            Page::Assess => self.assess_page(),
             Page::Runs => self.runs_page(),
             Page::Tools => self.tools_page(),
             Page::Settings => self.preferences(),
@@ -493,6 +499,7 @@ impl Form {
         .on_press(Message::Port(Action::Page(Page::Port)));
         let mut nav = column![new_port].spacing(2);
         for (n, page, label) in [
+            ("5", Page::Assess, "Assess"),
             ("2", Page::Runs, "Runs"),
             ("3", Page::Tools, "Tools"),
             (",", Page::Settings, "Settings"),
@@ -697,6 +704,7 @@ impl Form {
         let d = self.display;
         let title = match self.page {
             Page::Port => "New port",
+            Page::Assess => "Assess",
             Page::Runs => "Runs",
             Page::Tools => "Tools",
             Page::Settings => "Settings",
@@ -761,6 +769,247 @@ impl Form {
             ]
             .height(FILL),
         )
+        .into()
+    }
+    fn assess_page(&self) -> Element<'_, Message> {
+        let d = self.display;
+        let a = &self.assess;
+        let msg = |x| Message::Port(x);
+        let mono = Font::with_name("IBM Plex Mono");
+        let idle = !self.busy && !a.measuring && !a.scoring;
+        let project = self
+            .source
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "No project chosen".into());
+        let mut page = column![
+            column![
+                d.label("Is Rust worth it for this project?"),
+                d.small("Rustify runs your workload once with rust-anything profile and shows where the time goes. Pro turns that into a verdict, a realistic speedup range and the cost of each plan, based on recorded ports.")
+            ]
+            .spacing(6),
+            row![
+                button(d.text("Choose folder"))
+                    .padding([11, 16])
+                    .style(key(false, false))
+                    .on_press_maybe(idle.then_some(msg(Action::Browse))),
+                d.text(project)
+                    .size(d.px(14))
+                    .color(DUST)
+                    .width(FILL)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            ]
+            .spacing(14)
+            .align_y(Alignment::Center),
+            row![
+                text_input("python3 main.py", &self.workload)
+                    .width(FILL)
+                    .font(mono)
+                    .size(d.px(14))
+                    .padding(13)
+                    .on_input_maybe(idle.then_some(|s| Message::Port(Action::Workload(s)))),
+                text_input("Target 1.3", &a.target)
+                    .width(130)
+                    .size(d.px(14))
+                    .padding(13)
+                    .on_input_maybe(idle.then_some(|s| Message::Port(Action::Target(s))))
+            ]
+            .spacing(10),
+            d.small("The command should run a realistic workload. The target is how much faster the whole run has to get to be worth it, for example 1.5."),
+            row![
+                checkbox(self.trusted)
+                    .font(d.family.font())
+                    .text_size(d.px(15))
+                    .label("I trust this project's code")
+                    .on_toggle_maybe(idle.then_some(|v| Message::Port(Action::Trust(v)))),
+                iced::widget::Space::new().width(FILL),
+                button(d.text(if a.measuring { "Measuring…" } else { "Measure" }).font(d.bold()))
+                    .padding([10, 18])
+                    .style(key(false, true))
+                    .on_press_maybe(idle.then_some(msg(Action::Measure)))
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(14);
+        if !a.error.is_empty() {
+            page = page.push(d.text(&a.error).size(d.px(14)).color(MELON));
+        }
+        if let Some(m) = &a.measured {
+            let mut table = column![
+                d.text(format!(
+                    "{:.0} ms in all, {:.0}% of it in this project's own code.",
+                    m.total_ms, m.repo_pct
+                ))
+                .size(d.px(14))
+                .color(DUST)
+            ]
+            .spacing(8);
+            if m.units.is_empty() {
+                table = table.push(d.small("No exported function of this project took a measurable share of the run, so there is nothing worth porting for speed."));
+            }
+            for u in m.units.iter().take(12) {
+                let ceiling = match u.ceiling {
+                    Some(c) if c >= 100.0 => "100x+".to_string(),
+                    Some(c) => format!("{c:.2}x"),
+                    None => "-".into(),
+                };
+                table = table.push(
+                    row![
+                        d.text(u.label()).font(mono).size(d.px(13)).width(FILL),
+                        d.text(format!("{:.0}%", u.p * 100.0))
+                            .size(d.px(14))
+                            .width(60),
+                        d.text(ceiling).size(d.px(14)).width(80),
+                        d.text(if u.portable { "portable" } else { "blocked" })
+                            .size(d.px(13))
+                            .color(if u.portable { MINT } else { MELON })
+                            .width(80)
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                );
+            }
+            table = table.push(d.small("Share is the part of the run spent in the function. Ceiling is the most the whole run can speed up if that function took no time at all; a real port lands below it."));
+            page = page.push(container(table).padding(18).width(FILL).style(surface));
+
+            let pro: Element<'_, Message> = if a.key.is_empty() {
+                column![
+                    row![
+                        text_input("Pro key (rak_…)", &a.key_draft)
+                            .secure(true)
+                            .width(FILL)
+                            .size(d.px(14))
+                            .padding(11)
+                            .on_input(|s| Message::Port(Action::KeyDraft(s))),
+                        button(d.text("Save key")).padding([9, 14]).style(key(false, false)).on_press(msg(Action::SaveKey)),
+                        button(d.text("Get Pro")).padding([9, 14]).style(key(false, false)).on_press(msg(Action::GetPro))
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                    d.small("Without Pro you keep everything above. Pro adds the verdict, the realistic range and the cost of each plan."),
+                ]
+                .spacing(8)
+                .into()
+            } else {
+                column![
+                    row![
+                        button(d.text(if a.scoring { "Scoring…" } else { "Score with Pro" }).font(d.bold()))
+                            .padding([10, 18])
+                            .style(key(false, true))
+                            .on_press_maybe(idle.then_some(msg(Action::Score))),
+                        button(d.text(if a.preview { "Hide what is sent" } else { "Show what is sent" }))
+                            .padding([9, 14])
+                            .style(key(a.preview, false))
+                            .on_press(msg(Action::Preview)),
+                        iced::widget::Space::new().width(FILL),
+                        button(d.text("Forget key")).padding([9, 14]).style(key(false, false)).on_press_maybe(idle.then_some(msg(Action::ForgetKey)))
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                    d.small("Only refs (u1, d1…), numbers and public package names are sent. Function and file names stay on this computer."),
+                ]
+                .spacing(8)
+                .into()
+            };
+            page = page.push(pro);
+            if a.preview && !a.key.is_empty() {
+                let sent = a
+                    .target()
+                    .map(|t| {
+                        serde_json::to_string_pretty(&assess::request(m, t)).unwrap_or_default()
+                    })
+                    .unwrap_or_else(|| "Set a valid target first.".into());
+                page = page.push(
+                    container(d.text(sent).font(mono).size(d.px(12)).color(DUST))
+                        .padding(14)
+                        .width(FILL)
+                        .style(surface),
+                );
+            }
+            if let Some(v) = &a.scored {
+                let names = assess::names(m);
+                let (title, color) = match v["verdict"]["value"].as_str().unwrap_or("") {
+                    "worth-it" => ("Worth it", MINT),
+                    "worth-it-for-parts" => ("Worth it for parts", MINT),
+                    "keep-the-original" => ("Keep the original", MELON),
+                    _ => ("Not enough evidence yet", PAPER),
+                };
+                let mut result = column![
+                    d.text(title).font(d.bold()).size(d.px(22)).color(color),
+                    d.text(
+                        assess::with_names(
+                            v["verdict"]["why"].as_str().unwrap_or_default(),
+                            &names
+                        )
+                        .replace('`', "")
+                    )
+                    .size(d.px(15))
+                ]
+                .spacing(8);
+                for plan in v["plans"].as_array().into_iter().flatten() {
+                    let units: Vec<String> = plan["units"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|u| u.as_str())
+                        .map(|u| names.get(u).cloned().unwrap_or_else(|| u.to_string()))
+                        .collect();
+                    let range = |x: &serde_json::Value, unit: &str, digits: usize| match (
+                        x["lo"].as_f64().or(x["p10"].as_f64()),
+                        x["hi"].as_f64().or(x["p90"].as_f64()),
+                    ) {
+                        (Some(lo), Some(hi)) => format!("{lo:.digits$}{unit}-{hi:.digits$}{unit}"),
+                        _ => "no estimate".into(),
+                    };
+                    let tokens = match (
+                        plan["cost"]["tokens"]["p10"].as_f64(),
+                        plan["cost"]["tokens"]["p90"].as_f64(),
+                    ) {
+                        (Some(lo), Some(hi)) => format!("{:.1}M-{:.1}M tokens", lo / 1e6, hi / 1e6),
+                        _ => "cost: no estimate".into(),
+                    };
+                    result = result.push(
+                        column![
+                            d.text(units.join(" + ")).font(mono).size(d.px(13)),
+                            d.text(format!(
+                                "{:.0}% of the run, ceiling {:.2}x, realistic {}, {}",
+                                plan["p"].as_f64().unwrap_or(0.0) * 100.0,
+                                plan["ceiling"]["v"].as_f64().unwrap_or(1.0),
+                                range(&plan["band"], "x", 2),
+                                tokens
+                            ))
+                            .size(d.px(13))
+                            .color(DUST)
+                        ]
+                        .spacing(3),
+                    );
+                }
+                result = result.push(
+                    row![
+                        d.text(format!(
+                            "Model {}",
+                            v["model"]["version"].as_str().unwrap_or("?")
+                        ))
+                        .size(d.px(13))
+                        .color(DUST)
+                        .width(FILL),
+                        button(d.text("Copy report"))
+                            .padding([8, 14])
+                            .style(key(false, false))
+                            .on_press(msg(Action::CopyAssess))
+                    ]
+                    .align_y(Alignment::Center),
+                );
+                page = page.push(container(result).padding(18).width(FILL).style(surface));
+            }
+        }
+        scrollable(page.padding(iced::Padding {
+            right: 16.,
+            ..iced::Padding::ZERO
+        }))
+        .direction(thin())
+        .height(FILL)
         .into()
     }
     fn runs_page(&self) -> Element<'_, Message> {
@@ -1458,6 +1707,7 @@ fn splitter<'a>(split: Split, width: f32, line: Color) -> Element<'a, Message> {
 enum Page {
     #[default]
     Port,
+    Assess,
     Runs,
     Tools,
     Settings,
@@ -1591,6 +1841,7 @@ fn shortcut(key: &iced::keyboard::Key) -> Option<Action> {
         Key::Character("b") => Some(Action::ToggleSidebar),
         Key::Character("2") => Some(Action::Page(Page::Runs)),
         Key::Character("3") => Some(Action::Page(Page::Tools)),
+        Key::Character("5") => Some(Action::Page(Page::Assess)),
         Key::Character(",") | Key::Character("4") => Some(Action::Page(Page::Settings)),
         Key::Named(Named::Enter) => Some(Action::Run),
         Key::Character(".") => Some(Action::Stop),
@@ -1698,6 +1949,17 @@ enum Action {
     Input,
     CopySummary,
     Reveal,
+    Target(String),
+    KeyDraft(String),
+    SaveKey,
+    ForgetKey,
+    Measure,
+    Measured(Result<assess::Measured, String>),
+    Preview,
+    Score,
+    Scored(Result<serde_json::Value, String>),
+    CopyAssess,
+    GetPro,
 }
 
 #[derive(Default, Clone)]
@@ -1740,6 +2002,7 @@ struct Form {
     note: String,
     found: Vec<(&'static str, PathBuf)>,
     ra_version: String,
+    assess: assess::State,
 }
 
 fn open_command(dir: &Path) -> (&'static str, Vec<std::ffi::OsString>) {
@@ -1864,6 +2127,114 @@ impl Form {
                 form.show_input = false;
             }
             Action::Progress(step) => form.progress = step,
+            Action::Measured(result) => {
+                form.assess.measuring = false;
+                match result {
+                    Ok(m) => form.assess.measured = Some(m),
+                    Err(e) => form.assess.error = e,
+                }
+            }
+            Action::Scored(result) => {
+                form.assess.scoring = false;
+                match result {
+                    Ok(v) => form.assess.scored = Some(v),
+                    Err(e) => form.assess.error = e,
+                }
+            }
+            Action::Target(t) => form.assess.target = t,
+            Action::KeyDraft(k) => form.assess.key_draft = k,
+            Action::SaveKey => {
+                let key = form.assess.key_draft.trim().to_string();
+                form.assess.error = if !key.starts_with("rak_") {
+                    "A Rust Anything Pro key starts with rak_.".into()
+                } else {
+                    match assess::save_key(&key) {
+                        Ok(()) => {
+                            form.assess.key = key;
+                            form.assess.key_draft.clear();
+                            form.flash = "Pro key saved".into();
+                            String::new()
+                        }
+                        Err(e) => format!("Could not save the key. {e}"),
+                    }
+                };
+            }
+            Action::ForgetKey => {
+                form.assess.error = match assess::save_key("") {
+                    Ok(()) => {
+                        form.assess.key.clear();
+                        form.assess.scored = None;
+                        form.flash = "Pro key removed".into();
+                        String::new()
+                    }
+                    Err(e) => format!("Could not remove the key. {e}"),
+                };
+            }
+            Action::Preview => form.assess.preview = !form.assess.preview,
+            Action::GetPro => {
+                let (program, args) = open_command(Path::new(assess::PRO_PAGE));
+                if let Err(e) = process(program).args(args).spawn() {
+                    form.assess.error = format!("Could not open {}. {e}", assess::PRO_PAGE);
+                }
+            }
+            Action::CopyAssess => {
+                if let (Some(m), Some(v)) = (&form.assess.measured, &form.assess.scored) {
+                    form.flash = "Report copied".into();
+                    let text = assess::with_names(
+                        v["markdown"].as_str().unwrap_or_default(),
+                        &assess::names(m),
+                    );
+                    return iced::clipboard::write(text);
+                }
+            }
+            Action::Score => {
+                let a = &mut form.assess;
+                if a.scoring || a.key.is_empty() {
+                    return Task::none();
+                }
+                let (Some(m), Some(target)) = (&a.measured, a.target()) else {
+                    a.error = "Measure first, and set a target between 1.0 and 100.".into();
+                    return Task::none();
+                };
+                let request = assess::request(m, target);
+                let key = a.key.clone();
+                a.scoring = true;
+                a.scored = None;
+                a.error.clear();
+                return background(move || assess::score(&key, &request), Action::Scored);
+            }
+            Action::Measure if !form.busy && !form.assess.measuring => {
+                let a = &mut form.assess;
+                a.error.clear();
+                let Some(root) = form.source.clone() else {
+                    a.error = "Choose a project folder first.".into();
+                    return Task::none();
+                };
+                if !form.trusted {
+                    a.error = "Measuring runs the workload with your permissions. Tick “I trust this project's code” first.".into();
+                    return Task::none();
+                }
+                if a.target().is_none() {
+                    a.error = "Set a target between 1.0 and 100, for example 1.5.".into();
+                    return Task::none();
+                }
+                let words = match shlex::split(form.workload.trim()) {
+                    Some(w) if !w.is_empty() => w,
+                    _ => {
+                        a.error = "Enter the command that runs a realistic workload.".into();
+                        return Task::none();
+                    }
+                };
+                let Some(tool) = which("rust-anything") else {
+                    a.error = "Rust Anything was not found. Install it from the Tools page.".into();
+                    return Task::none();
+                };
+                a.measuring = true;
+                a.measured = None;
+                a.scored = None;
+                a.preview = false;
+                return background(move || measure(&tool, &root, &words), Action::Measured);
+            }
             _ if form.busy => {}
             Action::JsonByValue(value) => {
                 if form.scope != Scope::Function && form.json_by_value != value {
@@ -2026,10 +2397,53 @@ impl Form {
                 });
                 return Task::run(rx.map(Action::Progress).chain(final_report), Message::Port);
             }
-            Action::Run => {}
+            Action::Run | Action::Measure => {}
         }
         Task::none()
     }
+}
+
+fn background<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    done: fn(Result<T, String>) -> Action,
+) -> Task<Message> {
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    Task::perform(rx, move |r| {
+        Message::Port(done(r.unwrap_or_else(|_| {
+            Err("The background task stopped unexpectedly.".into())
+        })))
+    })
+}
+
+fn measure(tool: &Path, root: &Path, words: &[String]) -> Result<assess::Measured, String> {
+    let out = process(tool)
+        .current_dir(root)
+        .arg("profile")
+        .arg("--json")
+        .arg(root)
+        .arg("--")
+        .args(words)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not start rust-anything. {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let line = err
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("no output");
+        return Err(format!(
+            "rust-anything profile failed: {}",
+            line.trim().trim_start_matches("error: ")
+        ));
+    }
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("rust-anything profile printed something other than JSON. {e}"))?;
+    assess::from_profile(&report, root, words)
 }
 
 fn snapshot(dir: &Path) -> String {
@@ -3133,6 +3547,49 @@ mod tests {
             page: Page::Settings,
             ..base.clone()
         };
+        let unit = |id: &str, name: &str, line: u64, p: f64, ceiling: f64| assess::Unit {
+            id: id.into(),
+            name: name.into(),
+            file: "textkit.py".into(),
+            line,
+            p,
+            portable: true,
+            ceiling: Some(ceiling),
+            ..Default::default()
+        };
+        let assess = Form {
+            page: Page::Assess,
+            source: Some(PathBuf::from("/Users/me/code/textkit")),
+            workload: "python3 bench.py".into(),
+            trusted: true,
+            assess: assess::State {
+                target: "1.15".into(),
+                key: "rak_example".into(),
+                measured: Some(assess::Measured {
+                    language: "python".into(),
+                    total_ms: 953.,
+                    repo_pct: 75.,
+                    units: vec![
+                        unit("u1", "title_case", 4, 0.22, 1.29),
+                        unit("u2", "parse_kv", 30, 0.12, 1.14),
+                        unit("u3", "format_number", 16, 0.08, 1.08),
+                    ],
+                    deps: vec![],
+                }),
+                scored: Some(serde_json::json!({
+                    "verdict": { "value": "not-enough-evidence", "why": "Porting {{u1}} lands at 1.04-1.16x, which straddles the 1.15x target. Measure on your real workload, or port the first unit and compare." },
+                    "model": { "version": "wi-2026.12.12" },
+                    "plans": [
+                        { "units": ["u1"], "p": 0.22, "ceiling": { "v": 1.29 }, "band": { "lo": 1.04, "hi": 1.16 },
+                          "cost": { "tokens": { "p10": 370000.0, "p90": 4300000.0 } } },
+                        { "units": ["u1", "u2"], "p": 0.34, "ceiling": { "v": 1.52 }, "band": { "lo": 1.07, "hi": 1.28 },
+                          "cost": { "tokens": { "p10": 730000.0, "p90": 8700000.0 } } }
+                    ]
+                })),
+                ..Default::default()
+            },
+            ..base.clone()
+        };
         let wide = Form {
             sidebar_w: 300.,
             report_w: 520.,
@@ -3150,6 +3607,7 @@ mod tests {
             ("runs", runs),
             ("tools", tools),
             ("settings", settings),
+            ("assess", assess),
             ("wide", wide),
             ("focus", focus),
         ] {
@@ -3188,6 +3646,7 @@ mod tests {
         assert_eq!(page("2"), Some(Page::Runs));
         assert_eq!(page("3"), Some(Page::Tools));
         assert_eq!(page(","), Some(Page::Settings));
+        assert_eq!(page("5"), Some(Page::Assess));
         assert!(matches!(
             shortcut(&Key::Named(Named::Enter)),
             Some(Action::Run)
