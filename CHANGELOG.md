@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added tests that a linked Git worktree supplies its own checked-out commit to the run copy, and a clear message when the worktree's main repository is gone.
+
 ## [0.3.0](https://github.com/erkamyaman/rustify/releases/tag/v0.3.0)
 
 - Added the Assess page (⌘5): is Rust worth it for this project? Rustify runs a realistic workload once with `rust-anything profile` and shows each portable function's share of the run and its ceiling.
