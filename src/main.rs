@@ -1,6 +1,8 @@
 //! Local desktop frontend for Rust Anything.
+mod display;
 mod whole;
-use iced::widget::{button, checkbox, column, container, row, scrollable, text, text_input};
+use display::{Display, Family};
+use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, text_input};
 use iced::{Alignment, Element, Length::Fill as FILL, Task, Theme};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,41 +10,50 @@ use std::process::{Command, Stdio};
 use whole::Scope;
 
 fn main() -> iced::Result {
-    iced::application(Form::default, Form::update, Form::view)
-        .title("Rustify")
-        .theme(|_: &Form| {
-            Theme::custom(
-                "Rustify",
-                iced::theme::Palette {
-                    background: INK,
-                    text: PAPER,
-                    primary: MELON,
-                    success: MINT,
-                    ..Theme::TokyoNight.palette()
-                },
-            )
-        })
-        .subscription(|form: &Form| {
-            if form.busy {
-                return iced::window::frames().map(|_| Message::Port(Action::Tick));
-            }
-            iced::event::listen_with(|event, _, _| match event {
-                iced::Event::Window(iced::window::Event::FileDropped(path)) => {
-                    Some(Message::Port(Action::Folder(Some(path))))
-                }
-                _ => None,
-            })
-        })
-        .font(include_bytes!("../assets/fonts/MonaSans.ttf").as_slice())
-        .font(include_bytes!("../assets/fonts/RustifySans.ttf").as_slice())
-        .font(include_bytes!("../assets/fonts/PlexMono.ttf").as_slice())
-        .default_font(Font::with_name("Mona Sans"))
-        .window(iced::window::Settings {
-            size: iced::Size::new(1070., 806.),
-            min_size: Some(iced::Size::new(955., 720.)),
+    iced::application(
+        || Form {
+            display: Display::path()
+                .and_then(|p| Display::load(&p))
+                .unwrap_or_default(),
             ..Default::default()
+        },
+        Form::update,
+        Form::view,
+    )
+    .title("Rustify")
+    .theme(|_: &Form| {
+        Theme::custom(
+            "Rustify",
+            iced::theme::Palette {
+                background: INK,
+                text: PAPER,
+                primary: MELON,
+                success: MINT,
+                ..Theme::TokyoNight.palette()
+            },
+        )
+    })
+    .subscription(|form: &Form| {
+        if form.busy {
+            return iced::window::frames().map(|_| Message::Port(Action::Tick));
+        }
+        iced::event::listen_with(|event, _, _| match event {
+            iced::Event::Window(iced::window::Event::FileDropped(path)) => {
+                Some(Message::Port(Action::Folder(Some(path))))
+            }
+            _ => None,
         })
-        .run()
+    })
+    .font(include_bytes!("../assets/fonts/MonaSans.ttf").as_slice())
+    .font(include_bytes!("../assets/fonts/RustifySans.ttf").as_slice())
+    .font(include_bytes!("../assets/fonts/PlexMono.ttf").as_slice())
+    .default_font(Font::with_name("Mona Sans"))
+    .window(iced::window::Settings {
+        size: iced::Size::new(1070., 806.),
+        min_size: Some(iced::Size::new(955., 720.)),
+        ..Default::default()
+    })
+    .run()
 }
 
 fn tool_path() -> std::ffi::OsString {
@@ -102,12 +113,6 @@ const BOLD: Font = Font {
     weight: iced::font::Weight::Semibold,
     ..Font::with_name("Rustify Sans")
 };
-fn small(s: &str) -> iced::widget::Text<'_> {
-    text(s).size(14).color(DUST)
-}
-fn label(s: &str) -> iced::widget::Text<'_> {
-    text(s).size(16).font(BOLD).color(PAPER)
-}
 fn preview(workload: &str) -> Vec<String> {
     if workload.trim().is_empty() {
         return vec![];
@@ -140,7 +145,7 @@ fn counts(line: &str) -> Option<(u64, u64)> {
     (c > 0 && m <= c).then_some((m, c))
 }
 
-fn proof(source: &str, busy: bool) -> Element<'static, Message> {
+fn proof(display: Display, source: &str, busy: bool) -> Element<'static, Message> {
     let pair = source.lines().find_map(counts);
     let record = pair.map(|(_, n)| n).or_else(|| {
         source
@@ -167,9 +172,14 @@ fn proof(source: &str, busy: bool) -> Element<'static, Message> {
     };
     let line = |name: &'static str, value: String, color: Color| {
         row![
-            text(name).size(14).width(FILL).color(DUST),
-            text(value)
-                .size(14)
+            display
+                .text(name)
+                .size(display.px(14))
+                .width(FILL)
+                .color(DUST),
+            display
+                .text(value)
+                .size(display.px(14))
                 .color(color)
                 .font(Font::with_name("IBM Plex Mono"))
         ]
@@ -187,7 +197,10 @@ fn proof(source: &str, busy: bool) -> Element<'static, Message> {
                 ))
                 .width(22)
                 .height(22),
-                row![label("Rust").color(MELON), label(" Anything")]
+                row![
+                    display.label("Rust").color(MELON),
+                    display.label(" Anything")
+                ]
             ]
             .align_y(Alignment::Center)
             .spacing(9),
@@ -286,22 +299,39 @@ impl Form {
             .width(48)
             .height(48),
             row![
-                text("Rust").font(BOLD).size(22).color(MELON),
-                text(" Anything").font(BOLD).size(22),
-                text("   /   ").color(DUST).size(21),
+                self.display
+                    .text("Rust")
+                    .font(self.display.bold())
+                    .size(self.display.px(22))
+                    .color(MELON),
+                self.display
+                    .text(" Anything")
+                    .font(self.display.bold())
+                    .size(self.display.px(22)),
+                self.display
+                    .text("   /   ")
+                    .color(DUST)
+                    .size(self.display.px(21)),
                 iced::widget::image(iced::widget::image::Handle::from_bytes(
                     include_bytes!("../assets/rustify.png").as_slice()
                 ))
                 .width(31)
                 .height(31),
-                text(" Rustify").size(22).font(BOLD)
+                self.display
+                    .text(" Rustify")
+                    .size(self.display.px(22))
+                    .font(self.display.bold())
             ]
             .align_y(Alignment::Center)
             .width(FILL),
-            button(text(if self.settings { "Done" } else { "Settings" }).size(15))
-                .style(key(self.settings, false))
-                .padding([9, 18])
-                .on_press(Message::Port(Action::Settings))
+            button(
+                self.display
+                    .text(if self.settings { "Done" } else { "Settings" })
+                    .size(self.display.px(15))
+            )
+            .style(key(self.settings, false))
+            .padding([9, 18])
+            .on_press(Message::Port(Action::Settings))
         ]
         .spacing(13)
         .align_y(Alignment::Center);
@@ -334,20 +364,61 @@ impl Form {
     }
     fn preferences(&self) -> Element<'_, Message> {
         let mut panel = column![
-            text("Settings").font(BOLD).size(24),
-            small("Display for this session"),
+            self.display
+                .text("Settings")
+                .font(self.display.bold())
+                .size(self.display.px(24)),
+            self.display.label("Interface font"),
+            pick_list(Family::ALL, Some(self.display.family), |family| {
+                Message::Port(Action::Display(Display {
+                    family,
+                    ..self.display
+                }))
+            })
+            .width(FILL)
+            .font(self.display.family.font())
+            .text_size(self.display.px(16)),
+            self.display.label("Base size (px)"),
+            pick_list(Display::SIZES, Some(self.display.size), |size| {
+                Message::Port(Action::Display(Display {
+                    size,
+                    ..self.display
+                }))
+            })
+            .width(FILL)
+            .font(self.display.family.font())
+            .text_size(self.display.px(16)),
+            button(self.display.text("Reset font"))
+                .style(key(false, false))
+                .on_press(Message::Port(Action::Display(Display::default()))),
+            self.display.small(if self.display_unsaved {
+                "Could not save. Changes apply only to this session."
+            } else {
+                "Font preferences are saved on this device."
+            }),
+            self.display.small("Display for this session"),
             checkbox(!self.hide_pipeline)
+                .font(self.display.family.font())
+                .text_size(self.display.px(16))
                 .label("Show workflow stages")
                 .on_toggle(|v| Message::Port(Action::Pipeline(v))),
             checkbox(!self.hide_log)
+                .font(self.display.family.font())
+                .text_size(self.display.px(16))
                 .label("Show live log")
                 .on_toggle(|v| Message::Port(Action::Log(v))),
-            label("Source languages"),
-            text("Python · JavaScript · TypeScript").size(16),
-            text("Go · Java · Ruby").size(16),
-            small("Rust Anything detects the language from your workload command."),
-            label("Local tools"),
-            small("Checks file availability only. Sign in through each tool.")
+            self.display.label("Source languages"),
+            self.display
+                .text("Python · JavaScript · TypeScript")
+                .size(self.display.px(16)),
+            self.display
+                .text("Go · Java · Ruby")
+                .size(self.display.px(16)),
+            self.display
+                .small("Rust Anything detects the language from your workload command."),
+            self.display.label("Local tools"),
+            self.display
+                .small("Checks file availability only. Sign in through each tool.")
         ]
         .spacing(16);
         for (name, bin) in [
@@ -360,17 +431,16 @@ impl Form {
         ] {
             let found = which(bin).is_some();
             panel = panel.push(row![
-                text(name).width(FILL),
-                text(if found { "Found" } else { "Not found" }).color(if found {
-                    MINT
-                } else {
-                    DUST
-                })
+                self.display.text(name).width(FILL),
+                self.display
+                    .text(if found { "Found" } else { "Not found" })
+                    .color(if found { MINT } else { DUST })
             ]);
         }
-        panel = panel.push(small(
-            "DeepSeek uses manual handoff. No API key is required here.",
-        ));
+        panel = panel.push(
+            self.display
+                .small("DeepSeek uses manual handoff. No API key is required here."),
+        );
         container(scrollable(panel.padding([0, 16])))
             .style(surface)
             .height(FILL)
@@ -452,13 +522,15 @@ impl Form {
             };
             if i > 0 {
                 track = track.push(
-                    text("›")
+                    self.display
+                        .text("›")
                         .color(if current { accent } else { DUST })
-                        .size(18),
+                        .size(self.display.px(18)),
                 );
             }
             let card = column![
-                text(name)
+                self.display
+                    .text(name)
                     .font(Font::with_name("IBM Plex Mono"))
                     .color(if fill {
                         INK
@@ -469,10 +541,14 @@ impl Form {
                     } else {
                         PAPER
                     })
-                    .size(16),
-                text(desc).size(12).color(if fill { INK } else { DUST }),
-                text(state.label())
-                    .size(12)
+                    .size(self.display.px(16)),
+                self.display
+                    .text(desc)
+                    .size(self.display.px(12))
+                    .color(if fill { INK } else { DUST }),
+                self.display
+                    .text(state.label())
+                    .size(self.display.px(12))
                     .color(if fill { INK } else { PAPER })
             ]
             .spacing(4);
@@ -504,14 +580,15 @@ impl Form {
                     | "Verified and enabled in the copy"
                     | "Verification passed"
             );
-            content = content.push(small("Run report")).push(
-                text(headline)
-                    .font(BOLD)
-                    .size(26)
+            content = content.push(self.display.small("Run report")).push(
+                self.display
+                    .text(headline)
+                    .font(self.display.bold())
+                    .size(self.display.px(26))
                     .color(if verified { MINT } else { MELON }),
             );
             if self.result.lines().any(|l| counts(l).is_some()) {
-                content = content.push(proof(&self.result, false));
+                content = content.push(proof(self.display, &self.result, false));
             }
             let mut info = column![].spacing(12);
             for line in lines {
@@ -520,19 +597,20 @@ impl Form {
                 }
                 if let Some(input) = line.strip_prefix("Input: ") {
                     info = info.push(
-                        button(if self.show_input {
+                        button(self.display.text(if self.show_input {
                             "Hide input"
                         } else {
                             "Show input"
-                        })
+                        }))
                         .padding([6, 12])
                         .style(key(false, false))
                         .on_press(Message::Port(Action::Input)),
                     );
                     if self.show_input {
                         info = info.push(
-                            text(format!("Input: {input}"))
-                                .size(15)
+                            self.display
+                                .text(format!("Input: {input}"))
+                                .size(self.display.px(15))
                                 .color(PAPER)
                                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                         );
@@ -540,30 +618,36 @@ impl Form {
                     continue;
                 }
                 info = info.push(
-                    text(line)
-                        .size(15)
+                    self.display
+                        .text(line)
+                        .size(self.display.px(15))
                         .color(PAPER)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 );
             }
             if self.run_dir.is_some() {
                 info = info.push(
-                    button("Open run folder")
+                    button(self.display.text("Open run folder"))
                         .padding([9, 14])
                         .style(key(true, false))
                         .on_press(Message::Port(Action::Reveal)),
                 );
                 if !self.note.is_empty() {
-                    info = info.push(text(&self.note).size(15).color(MELON));
+                    info = info.push(
+                        self.display
+                            .text(&self.note)
+                            .size(self.display.px(15))
+                            .color(MELON),
+                    );
                 }
             }
-            content = content.push(scrollable(info).height(FILL)).push(
-                row![
-                    button("Copy report")
+            content = content.push(info).push(
+                column![
+                    button(self.display.text("Copy report"))
                         .padding([10, 18])
                         .style(key(false, false))
                         .on_press(Message::Port(Action::Copy)),
-                    button("Copy summary")
+                    button(self.display.text("Copy summary"))
                         .padding([10, 18])
                         .style(key(false, false))
                         .on_press(Message::Port(Action::CopySummary)),
@@ -573,14 +657,15 @@ impl Form {
         } else {
             let prepare = self.agent.is_empty() && !self.custom;
             content = content.push(
-                text(if self.busy {
-                    let secs = self.elapsed.as_secs();
-                    format!("Running    {:02}:{:02}", secs / 60, secs % 60)
-                } else {
-                    "Run preview".to_string()
-                })
-                .size(24)
-                .font(BOLD),
+                self.display
+                    .text(if self.busy {
+                        let secs = self.elapsed.as_secs();
+                        format!("Running    {:02}:{:02}", secs / 60, secs % 60)
+                    } else {
+                        "Run preview".to_string()
+                    })
+                    .size(self.display.px(24))
+                    .font(self.display.bold()),
             );
             if self.busy {
                 let phase = 1 + ((1.0 - (self.elapsed.as_secs_f64() * 2.8).cos()) * 400.) as u16;
@@ -600,12 +685,16 @@ impl Form {
                     ..Default::default()
                 }));
                 let mut log = self.progress.lines();
-                content =
-                    content.push(text(log.next().unwrap_or("Working…")).color(MELON).size(17));
+                content = content.push(
+                    self.display
+                        .text(log.next().unwrap_or("Working…"))
+                        .color(MELON)
+                        .size(self.display.px(17)),
+                );
                 if self.scope == Scope::Function {
-                    content = content.push(proof(&self.progress, true));
+                    content = content.push(proof(self.display, &self.progress, true));
                 }
-                let mut output = column![label("Run log")].spacing(10);
+                let mut output = column![self.display.label("Run log")].spacing(10);
                 for line in log {
                     if counts(line).is_some()
                         || (self.scope == Scope::Function && line.ends_with(" cases recorded"))
@@ -614,18 +703,19 @@ impl Form {
                         continue;
                     }
                     output = output.push(
-                        text(line)
+                        self.display
+                            .text(line)
                             .font(Font::with_name("IBM Plex Mono"))
-                            .size(13)
+                            .size(self.display.px(13))
                             .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                     );
                 }
                 if !self.hide_log {
-                    content = content.push(scrollable(output).height(FILL)).push(small(
+                    content = content.push(output).push(self.display.small(
                         "Recent Rust Anything events. The full log stays in the run folder.",
                     ));
                 }
-                return container(content)
+                return container(scrollable(content.padding([0, 8])))
                     .style(surface)
                     .height(FILL)
                     .padding(25)
@@ -680,18 +770,21 @@ impl Form {
             {
                 content = content.push(
                     row![
-                        text(format!("{:02}", i + 1))
-                            .size(14)
+                        self.display
+                            .text(format!("{:02}", i + 1))
+                            .size(self.display.px(14))
                             .font(Font::with_name("IBM Plex Mono"))
                             .color(MELON),
-                        column![label(title), small(detail)].spacing(5).width(FILL)
+                        column![self.display.label(title), self.display.small(detail)]
+                            .spacing(5)
+                            .width(FILL)
                     ]
                     .spacing(16),
                 );
             }
-            content=content.push(iced::widget::Space::new().height(FILL)).push(small("Only run trusted code. The copy runs with your permissions and can access other files."));
+            content = content.push(self.display.small("Only run trusted code. The copy runs with your permissions and can access other files."));
         }
-        container(content)
+        container(scrollable(content.padding([0, 8])))
             .style(surface)
             .height(FILL)
             .padding(25)
@@ -701,6 +794,8 @@ impl Form {
 }
 #[derive(Debug, Clone)]
 enum Action {
+    Display(Display),
+    JsonByValue(bool),
     Settings,
     Pipeline(bool),
     Log(bool),
@@ -725,6 +820,9 @@ enum Action {
 
 #[derive(Default, Clone)]
 struct Form {
+    display: Display,
+    display_unsaved: bool,
+    json_by_value: bool,
     settings: bool,
     hide_pipeline: bool,
     hide_log: bool,
@@ -773,6 +871,11 @@ impl Form {
     fn update(&mut self, Message::Port(action): Message) -> Task<Message> {
         let form = self;
         match action {
+            Action::Display(display) => {
+                form.display = display;
+                form.display_unsaved =
+                    Display::path().is_none_or(|path| display.save(&path).is_err());
+            }
             Action::Settings => form.settings = !form.settings,
             Action::Pipeline(show) => form.hide_pipeline = !show,
             Action::Log(show) => form.hide_log = !show,
@@ -792,7 +895,16 @@ impl Form {
             }
             Action::Progress(step) => form.progress = step,
             _ if form.busy => {}
+            Action::JsonByValue(value) => {
+                if form.scope != Scope::Function && form.json_by_value != value {
+                    form.json_by_value = value;
+                    form.reset();
+                }
+            }
             Action::Scope(mode) => {
+                if mode != form.scope {
+                    form.json_by_value = false;
+                }
                 if form.workload == "go test -run XXX -bench . ." && mode != Scope::Function {
                     form.workload = "go run .".into();
                 }
@@ -830,6 +942,8 @@ impl Form {
                     scope: form.scope,
                     snapshot: snapshot(&path),
                     source: Some(path),
+                    display: form.display,
+                    display_unsaved: form.display_unsaved,
                     hide_pipeline: form.hide_pipeline,
                     hide_log: form.hide_log,
                     single_attempt: form.single_attempt,
@@ -1120,23 +1234,24 @@ impl Form {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "or drop a Git folder here".into());
         let folder = row![
-            button(if self.source.is_some() {
+            button(self.display.text(if self.source.is_some() {
                 "Change folder"
             } else {
                 "Choose folder"
-            })
+            }))
             .padding([11, 16])
             .style(key(false, false))
             .on_press_maybe((!self.busy).then_some(msg(Action::Browse))),
-            text(path)
-                .size(14)
+            self.display
+                .text(path)
+                .size(self.display.px(14))
                 .color(DUST)
                 .width(FILL)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
         ]
         .align_y(Alignment::Center)
         .spacing(14);
-        let folder = column![folder, small(&self.snapshot)].spacing(6);
+        let folder = column![folder, self.display.small(&self.snapshot)].spacing(6);
         let app = self.scope != Scope::Function;
         let mut modes = row![].spacing(6);
         for (mode, title) in [
@@ -1145,7 +1260,7 @@ impl Form {
             (Scope::Http, "HTTP server"),
         ] {
             modes = modes.push(
-                button(title)
+                button(self.display.text(title))
                     .padding([8, 12])
                     .style(key(mode == self.scope, false))
                     .on_press_maybe((!self.busy).then_some(msg(Action::Scope(mode)))),
@@ -1153,8 +1268,9 @@ impl Form {
         }
         let inputs = row![
             text_input("python3 main.py", &self.workload)
+                .width(Length::FillPortion(3))
                 .font(Font::with_name("IBM Plex Mono"))
-                .size(14)
+                .size(self.display.px(14))
                 .padding(13)
                 .on_input_maybe((!self.busy).then_some(|s| Message::Port(Action::Workload(s)))),
             text_input(
@@ -1166,8 +1282,9 @@ impl Form {
                 if app { &self.inputs } else { &self.function }
             )
             .padding(13)
-            .size(14)
-            .width(170)
+            .size(self.display.px(14))
+            .font(self.display.family.font())
+            .width(Length::FillPortion(2))
             .on_input_maybe((!self.busy).then_some(|s| Message::Port(Action::Function(s))))
         ]
         .spacing(10);
@@ -1203,7 +1320,7 @@ impl Form {
                         .height(23),
                 );
             }
-            let choice = button(face.push(text(name).size(14)))
+            let choice = button(face.push(self.display.text(name).size(self.display.px(14))))
                 .width(FILL)
                 .style(key(active, false))
                 .padding([7, 8])
@@ -1214,10 +1331,12 @@ impl Form {
                 agents = agents.push(choice);
             }
         }
-        let mut tools = column![label("Coding tool"), agents, second].spacing(10);
+        let mut tools = column![self.display.label("Coding tool"), agents, second].spacing(10);
         if self.custom {
             tools = tools.push(
                 text_input("Adapter executable on PATH", &self.agent)
+                    .font(self.display.family.font())
+                    .size(self.display.px(16))
                     .padding(11)
                     .on_input_maybe((!self.busy).then_some(|s| Message::Port(Action::Adapter(s)))),
             );
@@ -1225,14 +1344,15 @@ impl Form {
         if app && !prepare {
             tools = tools.push(
                 checkbox(self.single_attempt)
+                    .font(self.display.family.font())
                     .label("Stop after one attempt (no automatic repairs)")
-                    .text_size(14)
+                    .text_size(self.display.px(14))
                     .on_toggle_maybe(
                         (!self.busy).then_some(|v| Message::Port(Action::SingleAttempt(v))),
                     ),
             );
         }
-        tools = tools.push(small(if app && !prepare {
+        tools = tools.push(self.display.small(if app && !prepare {
             if self.single_attempt {
                 "One attempt. Your tool can send code to its provider and incur charges. Rustify builds and runs generated code."
             } else {
@@ -1251,23 +1371,24 @@ impl Form {
             && !self.busy
             && (!self.custom || !self.agent.is_empty());
         let run = button(
-            text(if self.busy {
-                "Working…"
-            } else if self.deepseek {
-                "Prepare DeepSeek task"
-            } else if prepare {
-                "Prepare Rust task"
-            } else {
-                if app {
-                    "Migrate app and replay"
+            self.display
+                .text(if self.busy {
+                    "Working…"
+                } else if self.deepseek {
+                    "Prepare DeepSeek task"
+                } else if prepare {
+                    "Prepare Rust task"
                 } else {
-                    "Port and verify"
-                }
-            })
-            .size(16)
-            .font(BOLD)
-            .center()
-            .width(FILL),
+                    if app {
+                        "Migrate app and replay"
+                    } else {
+                        "Port and verify"
+                    }
+                })
+                .size(self.display.px(16))
+                .font(self.display.bold())
+                .center()
+                .width(FILL),
         )
         .padding(14)
         .width(FILL)
@@ -1275,11 +1396,11 @@ impl Form {
         .on_press_maybe(valid.then_some(msg(Action::Run)));
         column![
             modes,
-            column![label("Project"), folder].spacing(10),
+            column![self.display.label("Project"), folder].spacing(10),
             column![
-                label("Workload"),
+                self.display.label("Workload"),
                 inputs,
-                small(match self.scope {
+                self.display.small(match self.scope {
                     Scope::Cli =>
                         "Enter the CLI command. Add committed JSONL cases for broader coverage.",
                     Scope::Http =>
@@ -1290,11 +1411,13 @@ impl Form {
                 column(
                     match runtime_note(&self.workload, &tool_path()) {
                         Some(Ok(p)) => Some(
-                            text(format!("Runtime: {}", p.display()))
-                                .size(14)
+                            self.display
+                                .text(format!("Runtime: {}", p.display()))
+                                .size(self.display.px(14))
                                 .color(DUST)
                         ),
-                        Some(Err(e)) => Some(text(e).size(14).color(MELON)),
+                        Some(Err(e)) =>
+                            Some(self.display.text(e).size(self.display.px(14)).color(MELON)),
                         None => None,
                     }
                     .map(Element::from)
@@ -1306,17 +1429,31 @@ impl Form {
                 .fold(column![].spacing(4), |c, l| {
                     let warn = l.starts_with("Warning");
                     c.push(
-                        text(l)
-                            .size(14)
+                        self.display
+                            .text(l)
+                            .size(self.display.px(14))
                             .font(Font::with_name("IBM Plex Mono"))
                             .color(if warn { MELON } else { PAPER }),
                     )
                 }),
+            app.then(|| column![
+                checkbox(self.json_by_value)
+                    .font(self.display.family.font())
+                    .text_size(self.display.px(16))
+                    .label("Compare JSON by value")
+                    .on_toggle_maybe(
+                        (!self.busy).then_some(|v| Message::Port(Action::JsonByValue(v)))
+                    ),
+                self.display
+                    .small("Ignore object key order and spacing. Array order still matters.")
+            ]
+            .spacing(5)),
             tools,
             column![
                 checkbox(self.trusted)
+                    .font(self.display.family.font())
                     .label("I trust this project and approve the command and tool.")
-                    .text_size(14)
+                    .text_size(self.display.px(14))
                     .on_toggle_maybe((!self.busy).then_some(|v| Message::Port(Action::Trust(v)))),
                 run
             ]
@@ -1867,7 +2004,16 @@ mod tests {
     }
     #[test]
     fn settings_survive_project_changes() {
-        let mut f = Form::default();
+        let display = Display {
+            family: Family::Plex,
+            size: 20,
+        };
+        let mut f = Form {
+            display,
+            scope: Scope::Cli,
+            json_by_value: true,
+            ..Default::default()
+        };
         for a in [
             Action::Settings,
             Action::Pipeline(false),
@@ -1877,7 +2023,28 @@ mod tests {
         ] {
             let _ = f.update(Message::Port(a));
         }
+        assert_eq!(f.display, display);
+        assert!(!f.json_by_value);
         assert!(!f.settings && f.hide_pipeline && f.hide_log && !f.trusted);
+    }
+    #[test]
+    fn json_comparison_is_per_scope_and_requires_new_consent() {
+        let mut form = Form {
+            scope: Scope::Cli,
+            trusted: true,
+            result: "old".into(),
+            ..Default::default()
+        };
+        assert!(!form.json_by_value);
+        let _ = form.update(Message::Port(Action::JsonByValue(true)));
+        assert!(form.json_by_value && !form.trusted && form.result.is_empty());
+        form.busy = true;
+        let _ = form.update(Message::Port(Action::JsonByValue(false)));
+        assert!(form.json_by_value);
+        form.busy = false;
+        let _ = form.update(Message::Port(Action::Scope(Scope::Function)));
+        let _ = form.update(Message::Port(Action::JsonByValue(true)));
+        assert!(!form.json_by_value);
     }
     #[test]
     fn changing_repairs_requires_approval_and_is_locked_while_busy() {
