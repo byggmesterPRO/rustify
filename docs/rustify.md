@@ -9,7 +9,7 @@ Rustify brings Rust Anything to the Mac desktop. Choose a Git project and a comm
 
 ## Whole app migration
 
-[Rustify 0.2.0](https://github.com/erkamyaman/rustify/releases/tag/v0.2.0) includes whole CLI and HTTP server migration alongside Function mode.
+[Rustify 0.3.0](https://github.com/erkamyaman/rustify/releases/tag/v0.3.0) includes whole CLI and HTTP server migration alongside Function mode.
 
 ![Rustify migrating a Python CLI and matching 12 recorded cases](../assets/walkthrough.gif)
 
@@ -47,6 +47,27 @@ A match covers the recorded cases for one entry point. Review the code for missi
 
 Use disposable data. Clones are not security sandboxes. The original command runs repeatedly, and generated code, dependencies and build scripts run with your permissions. Your coding tool may send source, command arguments and replay differences to its provider. Keep credentials and production data out of the run.
 
+## Assess a project
+
+![Rustify measuring a Python project, scoring it with Pro, then assessing it as a whole CLI app](../assets/assess.gif)
+
+The frames are rendered from Rustify's own views with sample data.
+
+1. Open **Assess** (⌘5) and choose a trusted project folder.
+2. Enter the command that runs a realistic workload, such as `python3 bench.py`, and a target speedup, such as 1.3.
+3. Pick **Hot functions**, **Whole CLI app** or **HTTP server**, then click **Measure**. Rustify runs the workload once with `rust-anything profile`. It lists each portable function's share of the run and its ceiling: the most the whole run could speed up if that function took no time. For a whole app it also counts the tracked source files and lines, times the runtime's own startup and measures peak memory.
+4. With a [Pro](https://rustanything.ai/pro#worth-it) key, click **Score with Pro** for the verdict, a realistic speedup range and the token cost of each plan. **Show what is sent** prints the request first: refs, numbers and public package names only.
+5. Click **Copy report** to keep the result with real function names.
+
+Without Pro, run `rust-anything worth-it . -- <workload>` in a terminal for the [free answer](https://rustanything.ai/docs/concepts/worth-it).
+
+### Rustify and Pro
+
+- **Free:** measuring, the ceilings, porting, recording and replay all run locally without a key.
+- **With a key:** paste it into **Pro key** on the Assess page and click **Save key**. Rustify keeps it in your settings folder (`~/Library/Application Support/rustify/pro-key` on a Mac), readable only by you. **Forget key** deletes it.
+- **What leaves your computer:** only when you click **Score with Pro**, Rustify sends the key and a request with refs (u1, d1...), numbers and public package names to `mcp.rustanything.ai`. **Show what is sent** prints it first.
+- **Coding tools:** if you added the Pro server to Claude Code or Codex for your user ([Pro setup](https://rustanything.ai/pro/setup)), the tool Rustify starts for a port can use it too.
+
 ## Source languages
 
 In Function mode, Rustify uses the command you enter to identify the source language. Install the matching runtime before running your project.
@@ -62,9 +83,9 @@ Rustify is available for **macOS on Apple Silicon**. Windows and Linux versions 
 
 ## Install on Mac
 
-[Download Rustify 0.2.0 for Apple Silicon](https://github.com/erkamyaman/rustify/releases/download/v0.2.0/Rustify-0.2.0-macOS-arm64.zip). Compare the zip with [SHA256SUMS](https://github.com/erkamyaman/rustify/releases/download/v0.2.0/SHA256SUMS), unzip it and move Rustify.app into Applications. This build is ad hoc signed and has no Apple notarization. If macOS blocks it, build from the repository with Cargo.
+[Download Rustify 0.3.0 for Apple Silicon](https://github.com/erkamyaman/rustify/releases/download/v0.3.0/Rustify-0.3.0-macOS-arm64.zip). Compare the zip with [SHA256SUMS](https://github.com/erkamyaman/rustify/releases/download/v0.3.0/SHA256SUMS), unzip it and move Rustify.app into Applications. This build is ad hoc signed and has no Apple notarization. If macOS blocks it, build from the repository with Cargo.
 
-The app includes Rust Anything 6.1.0. Install Git, Rust with Cargo, Clippy and rustfmt, and the runtime for your project. Start with Python 3 for the example below.
+The app includes Rust Anything 6.2.0 with the `worth-it` command. Install Git, Rust with Cargo, Clippy and rustfmt, and the runtime for your project. Start with Python 3 for the example below.
 
 ## Try a function
 
