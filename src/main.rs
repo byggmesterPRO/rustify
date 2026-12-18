@@ -672,6 +672,7 @@ struct Form {
     hide_pipeline: bool,
     hide_log: bool,
     source: Option<PathBuf>,
+    snapshot: String,
     workload: String,
     function: String,
     scope: Scope,
@@ -745,6 +746,7 @@ impl Form {
                 *form = Form {
                     workload,
                     scope: form.scope,
+                    snapshot: snapshot(&path),
                     source: Some(path),
                     hide_pipeline: form.hide_pipeline,
                     hide_log: form.hide_log,
@@ -775,7 +777,12 @@ impl Form {
                 form.single_attempt = value;
                 form.reset();
             }
-            Action::Trust(value) => form.trusted = value,
+            Action::Trust(value) => {
+                form.trusted = value;
+                if let Some(p) = form.source.as_deref().filter(|_| value) {
+                    form.snapshot = snapshot(p);
+                }
+            }
             #[cfg(target_os = "macos")]
             Action::Reveal => {
                 if let Some(path) = form
@@ -825,6 +832,51 @@ impl Form {
             Action::Run => {}
         }
         Task::none()
+    }
+}
+
+fn snapshot(dir: &Path) -> String {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    let Some(sha) = git(&["rev-parse", "--short", "HEAD"]) else {
+        return String::new();
+    };
+    let status = git(&["status", "--porcelain"]).unwrap_or_default();
+    let (mut staged, mut unstaged, mut untracked) = (0, 0, 0);
+    for line in status.lines().filter(|l| !l.starts_with("!!")) {
+        let b = line.as_bytes();
+        if line.starts_with("??") {
+            untracked += 1;
+        } else {
+            staged += usize::from(b[0] != b' ');
+            unstaged += usize::from(b.get(1).is_some_and(|c| *c != b' '));
+        }
+    }
+    let head = format!("Testing commit {}.", sha.trim());
+    let parts: Vec<_> = [
+        (staged, "staged"),
+        (unstaged, "unstaged"),
+        (untracked, "untracked"),
+    ]
+    .iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, k)| format!("{n} {k}"))
+    .collect();
+    if parts.is_empty() {
+        format!("{head} No uncommitted changes.")
+    } else {
+        format!(
+            "{head} Warning: uncommitted changes are not in the copy ({}). Commit them to test them.",
+            parts.join(", ")
+        )
     }
 }
 
@@ -947,6 +999,7 @@ impl Form {
         ]
         .align_y(Alignment::Center)
         .spacing(14);
+        let folder = column![folder, small(&self.snapshot)].spacing(6);
         let app = self.scope != Scope::Function;
         let mut modes = row![].spacing(6);
         for (mode, title) in [
@@ -1313,6 +1366,53 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn snapshot_shows_commit_and_each_dirty_state() {
+        let root = tempfile::tempdir().unwrap();
+        let d = root.path();
+        assert_eq!(snapshot(d), "");
+        let git = |args: &[&str]| {
+            let o = Command::new("git")
+                .current_dir(d)
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(o.status.success());
+            String::from_utf8(o.stdout).unwrap()
+        };
+        git(&["init", "-q"]);
+        assert_eq!(snapshot(d), "");
+        fs::write(d.join("a.txt"), "1").unwrap();
+        fs::write(d.join("b.txt"), "1").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "one"]);
+        let sha = git(&["rev-parse", "--short", "HEAD"]);
+        let head = format!("Testing commit {}.", sha.trim());
+        assert_eq!(snapshot(d), format!("{head} No uncommitted changes."));
+        let warn = |n: &str| {
+            format!(
+                "{head} Warning: uncommitted changes are not in the copy ({n}). Commit them to test them."
+            )
+        };
+        fs::write(d.join("new.txt"), "x").unwrap();
+        assert_eq!(snapshot(d), warn("1 untracked"));
+        fs::write(d.join("a.txt"), "2").unwrap();
+        assert_eq!(snapshot(d), warn("1 unstaged, 1 untracked"));
+        git(&["add", "a.txt"]);
+        assert_eq!(snapshot(d), warn("1 staged, 1 untracked"));
+        fs::write(d.join("a.txt"), "3").unwrap();
+        fs::write(d.join("b.txt"), "2").unwrap();
+        assert_eq!(snapshot(d), warn("1 staged, 2 unstaged, 1 untracked"));
+        let before = git(&["status", "--porcelain"]);
+        snapshot(d);
+        assert_eq!(git(&["status", "--porcelain"]), before);
+    }
     #[test]
     fn suggestions_and_live_progress_are_read_only() {
         let root = tempfile::tempdir().unwrap();
