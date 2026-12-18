@@ -782,6 +782,22 @@ impl Form {
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "No project chosen".into());
+        let mut scopes = row![].spacing(4);
+        for (scope, title) in [
+            ("function", "Hot functions"),
+            ("cli", "Whole CLI app"),
+            ("http", "HTTP server"),
+        ] {
+            scopes = scopes.push(
+                button(d.text(title))
+                    .padding([8, 12])
+                    .style(key(
+                        a.scope == scope || (a.scope.is_empty() && scope == "function"),
+                        false,
+                    ))
+                    .on_press_maybe(idle.then_some(msg(Action::AssessScope(scope)))),
+            );
+        }
         let mut page = column![
             column![
                 d.label("Is Rust worth it for this project?"),
@@ -816,6 +832,7 @@ impl Form {
             ]
             .spacing(10),
             d.small("The command should run a realistic workload. The target is how much faster the whole run has to get to be worth it, for example 1.5."),
+            scopes,
             row![
                 checkbox(self.trusted)
                     .font(d.family.font())
@@ -845,6 +862,20 @@ impl Form {
                 .color(DUST)
             ]
             .spacing(8);
+            if let Some(w) = &m.whole {
+                let mut line = format!("Whole app: {} source files, {} lines.", w.files, w.app_loc);
+                if let Some(ms) = w.startup_ms {
+                    line.push_str(&format!(" The runtime alone starts in {ms:.0} ms."));
+                }
+                match (w.peak_rss_mb, w.runtime_rss_mb) {
+                    (Some(peak), Some(floor)) => line.push_str(&format!(
+                        " Peak memory {peak:.0} MB, of which {floor:.0} MB is the runtime before any project code."
+                    )),
+                    (Some(peak), None) => line.push_str(&format!(" Peak memory {peak:.0} MB.")),
+                    _ => {}
+                }
+                table = table.push(d.text(line).size(d.px(14)).color(DUST));
+            }
             if m.units.is_empty() {
                 table = table.push(d.small("No exported function of this project took a measurable share of the run, so there is nothing worth porting for speed."));
             }
@@ -947,6 +978,30 @@ impl Form {
                     .size(d.px(15))
                 ]
                 .spacing(8);
+                if let Some(w) = v["whole"].as_object() {
+                    let pct = |k: &str| {
+                        w.get(k)
+                            .and_then(|x| x.as_f64())
+                            .map_or("not measured".to_string(), |x| format!("{:.0}%", x * 100.0))
+                    };
+                    let band = match (
+                        w.get("band").and_then(|b| b["lo"].as_f64()),
+                        w.get("band").and_then(|b| b["hi"].as_f64()),
+                    ) {
+                        (Some(lo), Some(hi)) => format!("realistic {lo:.2}x-{hi:.2}x"),
+                        _ => "realistic: no estimate yet".into(),
+                    };
+                    result = result.push(
+                        d.text(format!(
+                            "Whole port: ceiling {:.2}x, {band}. Runtime startup {} of the run, the project's own code {}.",
+                            w.get("ceiling").and_then(|c| c["v"].as_f64()).unwrap_or(1.0),
+                            pct("startup_share"),
+                            pct("code_share")
+                        ))
+                        .size(d.px(13))
+                        .color(DUST),
+                    );
+                }
                 for plan in v["plans"].as_array().into_iter().flatten() {
                     let units: Vec<String> = plan["units"]
                         .as_array()
@@ -1950,6 +2005,7 @@ enum Action {
     CopySummary,
     Reveal,
     Target(String),
+    AssessScope(&'static str),
     KeyDraft(String),
     SaveKey,
     ForgetKey,
@@ -2142,6 +2198,13 @@ impl Form {
                 }
             }
             Action::Target(t) => form.assess.target = t,
+            Action::AssessScope(scope) => {
+                if form.assess.scope != scope {
+                    form.assess.scope = scope;
+                    form.assess.measured = None;
+                    form.assess.scored = None;
+                }
+            }
             Action::KeyDraft(k) => form.assess.key_draft = k,
             Action::SaveKey => {
                 let key = form.assess.key_draft.trim().to_string();
@@ -2233,7 +2296,14 @@ impl Form {
                 a.measured = None;
                 a.scored = None;
                 a.preview = false;
-                return background(move || measure(&tool, &root, &words), Action::Measured);
+                let scope = match a.scope {
+                    "cli" | "http" => a.scope,
+                    _ => "function",
+                };
+                return background(
+                    move || measure(&tool, &root, &words, scope),
+                    Action::Measured,
+                );
             }
             _ if form.busy => {}
             Action::JsonByValue(value) => {
@@ -2418,7 +2488,12 @@ fn background<T: Send + 'static>(
     })
 }
 
-fn measure(tool: &Path, root: &Path, words: &[String]) -> Result<assess::Measured, String> {
+fn measure(
+    tool: &Path,
+    root: &Path,
+    words: &[String],
+    scope: &'static str,
+) -> Result<assess::Measured, String> {
     let out = process(tool)
         .current_dir(root)
         .arg("profile")
@@ -2443,7 +2518,11 @@ fn measure(tool: &Path, root: &Path, words: &[String]) -> Result<assess::Measure
     }
     let report: serde_json::Value = serde_json::from_slice(&out.stdout)
         .map_err(|e| format!("rust-anything profile printed something other than JSON. {e}"))?;
-    assess::from_profile(&report, root, words)
+    let mut m = assess::from_profile(&report, root, words)?;
+    if scope != "function" {
+        m.whole = Some(assess::measure_whole(scope, root, &m.language, words));
+    }
+    Ok(m)
 }
 
 fn snapshot(dir: &Path) -> String {
@@ -3575,6 +3654,7 @@ mod tests {
                         unit("u3", "format_number", 16, 0.08, 1.08),
                     ],
                     deps: vec![],
+                    whole: None,
                 }),
                 scored: Some(serde_json::json!({
                     "verdict": { "value": "not-enough-evidence", "why": "Porting {{u1}} lands at 1.04-1.16x, which straddles the 1.15x target. Measure on your real workload, or port the first unit and compare." },

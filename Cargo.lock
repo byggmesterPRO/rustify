@@ -2383,6 +2383,7 @@ dependencies = [
  "iced",
  "iced_test",
  "image",
+ "libc",
  "rfd",
  "serde_json",
  "shlex",

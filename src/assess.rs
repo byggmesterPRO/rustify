@@ -32,10 +32,22 @@ pub struct Measured {
     pub repo_pct: f64,
     pub units: Vec<Unit>,
     pub deps: Vec<String>,
+    pub whole: Option<Whole>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Whole {
+    pub scope: &'static str,
+    pub files: u64,
+    pub app_loc: u64,
+    pub startup_ms: Option<f64>,
+    pub runtime_rss_mb: Option<f64>,
+    pub peak_rss_mb: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct State {
+    pub scope: &'static str,
     pub target: String,
     pub key: String,
     pub key_draft: String,
@@ -117,6 +129,7 @@ pub fn from_profile(report: &Value, root: &Path, workload: &[String]) -> Result<
         repo_pct: report["repo_pct"].as_f64().unwrap_or(0.0),
         units,
         deps: public_deps(root),
+        whole: None,
     })
 }
 
@@ -196,19 +209,163 @@ pub fn request(m: &Measured, target: f64) -> Value {
         .enumerate()
         .map(|(i, name)| json!({ "ref": format!("d{}", i + 1), "name": name }))
         .collect();
+    let r1 = |x: f64| (x * 10.0).round() / 10.0;
+    let mut measurement = json!({
+        "tier": "measured",
+        "total_ms": r1(m.total_ms),
+        "repo_pct": r1(m.repo_pct),
+    });
+    let scope = match &m.whole {
+        Some(w) => {
+            measurement["runs"] = json!(1);
+            measurement["files"] = json!(w.files);
+            measurement["app_loc"] = json!(w.app_loc);
+            for (key, value) in [
+                ("startup_ms", w.startup_ms),
+                ("runtime_rss_mb", w.runtime_rss_mb),
+                ("peak_rss_mb", w.peak_rss_mb),
+            ] {
+                if let Some(v) = value {
+                    measurement[key] = json!(r1(v));
+                }
+            }
+            w.scope
+        }
+        None => "function",
+    };
     json!({
         "schema": "rust-anything/worth-it-request@1",
         "goal": "speed",
+        "scope": scope,
         "target": target,
         "language": m.language,
-        "measurement": {
-            "tier": "measured",
-            "total_ms": (m.total_ms * 10.0).round() / 10.0,
-            "repo_pct": (m.repo_pct * 10.0).round() / 10.0,
-        },
+        "measurement": measurement,
         "units": units,
         "deps": deps,
     })
+}
+
+fn runtime(language: &str) -> Option<(&'static str, &'static [&'static str])> {
+    match language {
+        "python" => Some(("python3", &["-c", "pass"])),
+        "js" => Some(("node", &["-e", "0"])),
+        "ruby" => Some(("ruby", &["-e", "0"])),
+        "java" => Some(("java", &["-version"])),
+        _ => None,
+    }
+}
+
+fn extensions(language: &str) -> &'static [&'static str] {
+    match language {
+        "python" => &["py"],
+        "js" => &["js", "ts", "mjs", "cjs", "jsx", "tsx"],
+        "go" => &["go"],
+        "java" => &["java"],
+        "ruby" => &["rb"],
+        _ => &[],
+    }
+}
+
+pub fn source_files(root: &Path, language: &str) -> Vec<PathBuf> {
+    let exts = extensions(language);
+    let listed = std::process::Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success());
+    let Some(out) = listed else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(|p| root.join(p))
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| exts.contains(&e))
+                && p.symlink_metadata().is_ok_and(|m| m.is_file())
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn run_peak_mb(program: &str, args: &[String], root: &Path) -> Option<(f64, f64)> {
+    use std::process::{Command, Stdio};
+    let start = std::time::Instant::now();
+    let child = Command::new(program)
+        .args(args)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let pid = i32::try_from(child.id()).ok()?;
+    let mut status = 0;
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    let waited = unsafe { libc::wait4(pid, &mut status, 0, &mut usage) };
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    if waited != pid {
+        return None;
+    }
+    let bytes = if cfg!(target_os = "macos") {
+        usage.ru_maxrss as f64
+    } else {
+        usage.ru_maxrss as f64 * 1024.0
+    };
+    Some((ms, bytes / 1_048_576.0))
+}
+
+#[cfg(not(unix))]
+fn run_peak_mb(program: &str, args: &[String], root: &Path) -> Option<(f64, f64)> {
+    let start = std::time::Instant::now();
+    std::process::Command::new(program)
+        .args(args)
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()?;
+    Some((start.elapsed().as_secs_f64() * 1000.0, f64::NAN))
+}
+
+pub fn measure_whole(
+    scope: &'static str,
+    root: &Path,
+    language: &str,
+    workload: &[String],
+) -> Whole {
+    let files = source_files(root, language);
+    let app_loc = files.iter().filter_map(|p| loc(p)).sum();
+    let mut whole = Whole {
+        scope,
+        files: files.len() as u64,
+        app_loc,
+        ..Default::default()
+    };
+    if let Some((program, args)) = runtime(language) {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let mut samples: Vec<(f64, f64)> = (0..5)
+            .filter_map(|_| run_peak_mb(program, &args, root))
+            .collect();
+        samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((ms, rss)) = samples.get(samples.len() / 2) {
+            whole.startup_ms = Some(*ms);
+            whole.runtime_rss_mb = rss.is_finite().then_some(*rss);
+        }
+    } else if language == "go" {
+        whole.startup_ms = Some(0.0);
+    }
+    if let Some((program, args)) = workload.split_first() {
+        whole.peak_rss_mb = run_peak_mb(program, args, root)
+            .map(|(_, rss)| rss)
+            .filter(|r| r.is_finite());
+    }
+    whole
 }
 
 pub fn names(m: &Measured) -> BTreeMap<String, String> {
@@ -446,9 +603,56 @@ mod live {
                 ..Default::default()
             }],
             deps: vec!["requests".into()],
+            whole: None,
         };
         let v = super::score(&key, &super::request(&m, 1.15)).unwrap();
         assert!(v["verdict"]["value"].is_string(), "{v}");
         assert!(super::score("rak_wrong", &super::request(&m, 1.15)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod whole_tests {
+    use super::*;
+
+    #[test]
+    fn a_whole_app_request_carries_scope_size_and_memory_but_no_names() {
+        let root = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(root.path())
+                .output()
+                .unwrap()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(
+            root.path().join("app.py"),
+            "import sys\n\nprint(sys.argv)\n",
+        )
+        .unwrap();
+        std::fs::write(root.path().join("notes.txt"), "not code\n").unwrap();
+        git(&["add", "-A"]);
+        let whole = measure_whole(
+            "cli",
+            root.path(),
+            "python",
+            &["python3".into(), "app.py".into()],
+        );
+        assert_eq!((whole.files, whole.app_loc), (1, 2));
+        assert!(whole.startup_ms.is_some_and(|ms| ms > 0.0));
+        if cfg!(unix) {
+            assert!(whole.peak_rss_mb.is_some_and(|mb| mb > 1.0));
+        }
+        let m = Measured {
+            language: "python".into(),
+            total_ms: 40.0,
+            whole: Some(whole),
+            ..Default::default()
+        };
+        let req = request(&m, 1.5);
+        assert_eq!(req["scope"], "cli");
+        assert_eq!(req["measurement"]["app_loc"], 2);
+        assert!(!req.to_string().contains("app.py"));
     }
 }
