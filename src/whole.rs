@@ -56,6 +56,14 @@ fn matched(v: &Value, n: u64) -> bool {
         && v.get("fallback").is_some_and(Value::is_null)
 }
 
+fn duplicate_notice(capture: &Value) -> String {
+    match capture["duplicate_inputs"].as_array().map(Vec::len) {
+        None | Some(0) => String::new(),
+        Some(1) => "\n1 duplicate input omitted. See record.json for details.".into(),
+        Some(n) => format!("\n{n} duplicate inputs omitted. See record.json for details."),
+    }
+}
+
 fn agent(form: &Form, work: &Path, prompt: &str, log: &fs::File) -> io::Result<()> {
     let mut cmd = command(Path::new(&form.agent), work);
     if !form.custom {
@@ -229,9 +237,10 @@ fn migrate(form: &Form, root: &Path, tool: &Path, args: &[String]) -> io::Result
         json!(args)
     );
     fs::write(work.join("TASK.md"), &task)?;
+    let duplicates = duplicate_notice(&capture);
     if form.agent.is_empty() {
         return Ok(format!(
-            "Task prepared. No port verified yet.\n{n} cases recorded. Review work/TASK.md and work/RUSTIFY-PLAN.md."
+            "Task prepared. No port verified yet.\n{n} cases recorded. Review work/TASK.md and work/RUSTIFY-PLAN.md.{duplicates}"
         ));
     }
     let cargo = which("cargo").ok_or_else(|| io::Error::other("Install Rust with Cargo first."))?;
@@ -293,13 +302,13 @@ fn migrate(form: &Form, root: &Path, tool: &Path, args: &[String]) -> io::Result
         if passed {
             fs::write(root.join("report.json"), &replay.stdout)?;
             return Ok(format!(
-                "Recorded cases matched\n{n}/{n} cases matched\nReview work/rust-port and replay-{turn}/rustify-app. {limited} Original unchanged."
+                "Recorded cases matched\n{n}/{n} cases matched\nReview work/rust-port and replay-{turn}/rustify-app. {limited} Original unchanged.{duplicates}"
             ));
         }
         if turn == 3 {
             fs::write(root.join("report.json"), &replay.stdout)?;
             return Ok(format!(
-                "App replay incomplete\n{} of {n} matched. Review report.json before using this port.",
+                "App replay incomplete\n{} of {n} matched. Review report.json before using this port.{duplicates}",
                 report["passed"]
             ));
         }
@@ -318,6 +327,20 @@ fn migrate(form: &Form, root: &Path, tool: &Path, args: &[String]) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_notice_only_shows_the_count() {
+        assert_eq!(duplicate_notice(&json!({})), "");
+        assert_eq!(duplicate_notice(&json!({"duplicate_inputs": []})), "");
+        assert_eq!(
+            duplicate_notice(&json!({"duplicate_inputs": ["a (b)"]})),
+            "\n1 duplicate input omitted. See record.json for details."
+        );
+        assert_eq!(
+            duplicate_notice(&json!({"duplicate_inputs": ["a (b)", "c (d)"]})),
+            "\n2 duplicate inputs omitted. See record.json for details."
+        );
+    }
 
     #[test]
     fn incomplete_reports_never_pass() {
@@ -344,7 +367,7 @@ mod tests {
     fn app_roundtrip() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("test runs");
+        let root = tmp.path().join("test runs for words");
         let src = tmp.path().join("original");
         fs::create_dir(&src).unwrap();
         fs::write(
@@ -356,6 +379,7 @@ mod tests {
         fs::write(
             src.join("cli.jsonl"),
             r#"{"name":"words","args":["hi","there"]}
+{"name":"private-alias","args":["hi","there"]}
 {"name":"single","args":["hello"]}
 "#,
         )
@@ -412,6 +436,14 @@ http.server.HTTPServer(('127.0.0.1',int(os.environ['PORT'])),Server).serve_forev
         };
         let run = |f: &Form| {
             let s = f.launch(&root, &tool).unwrap();
+            let (report, folder) = s.rsplit_once('\n').unwrap();
+            assert!(folder.starts_with("Run folder: "));
+            assert_eq!(
+                report.contains("1 duplicate input omitted"),
+                f.scope == Scope::Cli
+            );
+            assert!(!report.contains("words"));
+            assert!(!report.contains("private-alias"));
             println!("{s}");
             s
         };
