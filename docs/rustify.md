@@ -34,12 +34,37 @@ For a CLI, put one object per line in the cases file.
 
 If two CLI inputs have the same arguments, stdin, environment and files, changing the name alone does not add a case. Rustify shows how many duplicate inputs the recorder omitted. Open `record.json` to see which cases they repeat.
 
-For a server, use request cases.
+### Record HTTP success and failure cases
+
+Use a pair of requests that exercise the same validation rule. In a checkout
+of this repository, select **HTTP server**, enter
+`python3 examples/http/server.py` and set the input path to
+[`examples/http/cases.jsonl`](../examples/http/cases.jsonl). Choose **Task only**
+to check the recording without starting a port. The [example server](../examples/http/server.py)
+uses only Python 3's standard library and listens on loopback at `PORT`.
 
 ```jsonl
-{"name":"health","method":"GET","path":"/health"}
-{"name":"missing","method":"GET","path":"/missing"}
+{"name":"double","method":"POST","path":"/double","headers":{"Content-Type":"application/json"},"body":"{\"value\":4}"}
+{"name":"reject-text","method":"POST","path":"/double","headers":{"Content-Type":"application/json"},"body":"{\"value\":\"four\"}"}
 ```
+
+The first request returns HTTP 200 with `{"result": 8}`. The second sends text
+instead of an integer and returns HTTP 422 with
+`{"error": "expected an integer"}`. The 422 is a successful replay when it
+matches the recorded response.
+
+Write one JSON object per line. Give each case a short `name`, use a `path`
+such as `/double` and set `method` explicitly for requests other than GET.
+`headers` maps header names to strings. Use at most one body field:
+
+- `body` contains text, so quote and escape a JSON payload as shown above.
+- `body_base64` carries binary data encoded as base64.
+- `body_file` reads bytes from a file. Use a committed fixture relative to
+  the inputs file or the project root.
+
+Keep tokens, personal data and production endpoints out of the examples.
+Check the recorded statuses and bodies in `source/rust/app-cases/http/`
+before reviewing the replay.
 
 Rustify checks the recording against the original before handing the application to your tool in a separate checkout. The tool reads a prompt on stdin and creates a Cargo binary named `rustify-app` under `rust-port`. Rustify builds it in release mode and replays the recorded cases in a fresh folder containing the binary and cases. It can send build errors or replay differences back for up to two repairs. Check `record.json`, `baseline.json`, `run.log` and each replay's `result.json` for details.
 
