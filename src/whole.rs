@@ -367,7 +367,7 @@ mod tests {
     fn app_roundtrip() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("test runs");
+        let root = tmp.path().join("test runs for words");
         let src = tmp.path().join("original");
         fs::create_dir(&src).unwrap();
         fs::write(
@@ -436,13 +436,14 @@ http.server.HTTPServer(('127.0.0.1',int(os.environ['PORT'])),Server).serve_forev
         };
         let run = |f: &Form| {
             let s = f.launch(&root, &tool).unwrap();
+            let (report, folder) = s.rsplit_once('\n').unwrap();
+            assert!(folder.starts_with("Run folder: "));
             assert_eq!(
-                s.contains("1 duplicate input omitted"),
+                report.contains("1 duplicate input omitted"),
                 f.scope == Scope::Cli
             );
-            assert!(!s.contains("words"));
-            assert!(!s.contains("private-alias"));
-            assert!(s.lines().last().unwrap().starts_with("Run folder: "));
+            assert!(!report.contains("words"));
+            assert!(!report.contains("private-alias"));
             println!("{s}");
             s
         };
