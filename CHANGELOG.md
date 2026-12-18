@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed runs on Windows stopping at the Git clone step with "hostname contains invalid characters".
 - Added optional JSON comparison by value for CLI and HTTP replay. Object key order and formatting can differ while values and array order still matter.
 - Added saved interface font and base size settings with a reset button.
 

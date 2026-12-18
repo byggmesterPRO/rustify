@@ -1077,6 +1077,21 @@ fn snapshot(dir: &Path) -> String {
     }
 }
 
+// Windows canonicalize returns \\?\ paths, which git clone reads as a host name.
+fn plain_path(path: PathBuf) -> PathBuf {
+    let Some(s) = path.to_str() else { return path };
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s
+        .strip_prefix(r"\\?\")
+        .filter(|r| r.as_bytes().get(1) == Some(&b':') && r.as_bytes()[0].is_ascii_alphabetic())
+    {
+        PathBuf::from(rest)
+    } else {
+        path
+    }
+}
+
 fn suggest(dir: &Path) -> &'static str {
     if dir.join("main.py").is_file() {
         "python3 main.py"
@@ -1506,6 +1521,7 @@ impl Form {
             .as_ref()
             .ok_or("Choose a project.")?
             .canonicalize()
+            .map(plain_path)
             .map_err(|e| e.to_string())?;
         if !source.is_dir() || !source.join(".git").exists() {
             return Err("Choose the root of a local Git project with a commit.".into());
@@ -2338,6 +2354,58 @@ mod tests {
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "First commit"]);
         assert!(!run().contains("no commit yet"));
+    }
+
+    #[test]
+    fn clone_a_committed_project() {
+        let root = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .current_dir(root.path())
+                    .args([
+                        "-c",
+                        "user.name=Fixture",
+                        "-c",
+                        "user.email=fixture@example.invalid"
+                    ])
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            )
+        };
+        git(&["init", "-q"]);
+        fs::write(root.path().join("main.py"), "print(1)\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "First commit"]);
+        let form = Form {
+            source: Some(root.path().into()),
+            workload: "fixture-workload".into(),
+            trusted: true,
+            ..Default::default()
+        };
+        let ports = tempfile::tempdir().unwrap();
+        let missing = ports.path().join("no-such-tool");
+        let err = form.launch(ports.path(), &missing).unwrap_err();
+        assert!(err.starts_with("Could not start Rust Anything"), "{err}");
+    }
+
+    #[test]
+    fn plain_path_drops_the_verbatim_prefix() {
+        let cases = [
+            (r"\\?\C:\Users\me\project", r"C:\Users\me\project"),
+            (r"\\?\UNC\server\share\project", r"\\server\share\project"),
+            (r"C:\Users\me\project", r"C:\Users\me\project"),
+            ("/home/me/project", "/home/me/project"),
+            (
+                r"\\?\GLOBALROOT\Device\HarddiskVolume1",
+                r"\\?\GLOBALROOT\Device\HarddiskVolume1",
+            ),
+        ];
+        for (from, to) in cases {
+            assert_eq!(plain_path(PathBuf::from(from)), PathBuf::from(to));
+        }
     }
 
     #[test]
