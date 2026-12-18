@@ -45,7 +45,7 @@ jobs:
           cp assets/tools/LICENSE.txt dist/LobeHub-LICENSE.txt
           ./dist/rust-anything${{ matrix.exe }} --version
           tar czf rustify-ra-${{ matrix.triplet }}.tar.gz -C dist .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: rustify-ra-${{ matrix.triplet }}
           path: rustify-ra-*.tar.gz
