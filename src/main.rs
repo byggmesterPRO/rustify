@@ -2542,6 +2542,25 @@ fn clone_project(source: &Path, repo: &Path) -> Result<(), String> {
     }
 }
 
+// A `.git` file also belongs to submodules and to repositories with a separate Git folder.
+// Only a linked worktree points into `<repo>/.git/worktrees/<name>`.
+fn is_linked_worktree(dir: &Path) -> bool {
+    fs::read_to_string(dir.join(".git"))
+        .ok()
+        .and_then(|text| {
+            text.lines().find_map(|l| {
+                l.strip_prefix("gitdir:")
+                    .map(|p| p.trim().replace('\\', "/"))
+            })
+        })
+        .is_some_and(|gitdir| {
+            let parts: Vec<_> = gitdir.split('/').collect();
+            parts
+                .windows(2)
+                .any(|w| w[0] == ".git" && w[1] == "worktrees")
+        })
+}
+
 fn head_exists(dir: &Path) -> bool {
     process("git")
         .current_dir(dir)
@@ -3126,7 +3145,12 @@ impl Form {
             return Err("This repository has no commit yet. Run git add -A, then git commit -m \"First commit\", and choose it again.".into());
         }
         if source.join(".git").is_file() && !head_exists(&source) {
-            return Err("Git cannot read this linked worktree. Its main repository may have moved or been removed. Run git worktree repair there, or choose another folder.".into());
+            return Err(if is_linked_worktree(&source) {
+                "Git cannot read this linked worktree. Its main repository may have moved or been removed. Run git worktree repair there, or choose another folder."
+            } else {
+                "Git cannot read this project. Its Git folder, named in the .git file, may have moved or been removed. Repair it or choose another folder."
+            }
+            .into());
         }
         fs::create_dir_all(dest).map_err(|e| e.to_string())?;
         let dir = tempfile::Builder::new()
@@ -3489,11 +3513,35 @@ mod tests {
             ..Default::default()
         };
         let ports = root.path().join("ports");
+        assert!(is_linked_worktree(&linked));
         fs::remove_dir_all(&main).unwrap();
         let err = form
             .launch(&ports, &root.path().join("no-such-tool"))
             .unwrap_err();
         assert!(err.contains("linked worktree"), "{err}");
+    }
+
+    #[test]
+    fn a_broken_git_file_that_is_not_a_worktree_gets_a_generic_message() {
+        let root = tempfile::tempdir().unwrap();
+        let moved = root.path().join("gone");
+        fs::write(
+            root.path().join(".git"),
+            format!("gitdir: {}\n", moved.join("modules/lib").display()),
+        )
+        .unwrap();
+        assert!(!is_linked_worktree(root.path()));
+        let form = Form {
+            source: Some(root.path().into()),
+            workload: "fixture-workload".into(),
+            trusted: true,
+            ..Default::default()
+        };
+        let err = form
+            .launch(&root.path().join("ports"), Path::new("unused"))
+            .unwrap_err();
+        assert!(err.starts_with("Git cannot read this project"), "{err}");
+        assert!(!err.contains("worktree"), "{err}");
     }
 
     #[test]
