@@ -486,20 +486,16 @@ impl Form {
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 );
             }
-            #[cfg(target_os = "macos")]
-            if self.scope != Scope::Function
-                && self
-                    .result
-                    .lines()
-                    .last()
-                    .is_some_and(|l| l.starts_with("Run folder: "))
-            {
+            if self.run_dir.is_some() {
                 info = info.push(
                     button("Open run folder")
                         .padding([9, 14])
                         .style(key(true, false))
                         .on_press(Message::Port(Action::Reveal)),
                 );
+                if !self.note.is_empty() {
+                    info = info.push(text(&self.note).size(15).color(MELON));
+                }
             }
             content = content.push(scrollable(info).height(FILL)).push(
                 button("Copy report")
@@ -652,9 +648,8 @@ enum Action {
     Adapter(String),
     Trust(bool),
     Run,
-    Finished(String),
+    Finished(String, Option<PathBuf>),
     Copy,
-    #[cfg(target_os = "macos")]
     Reveal,
 }
 
@@ -678,6 +673,27 @@ struct Form {
     started: Option<std::time::Instant>,
     elapsed: std::time::Duration,
     result: String,
+    run_dir: Option<PathBuf>,
+    note: String,
+}
+
+fn open_command(dir: &Path) -> (&'static str, Vec<std::ffi::OsString>) {
+    let program = if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    (program, vec![dir.as_os_str().to_owned()])
+}
+
+fn reveal_plan(dir: Option<&Path>) -> Result<(&'static str, Vec<std::ffi::OsString>), String> {
+    match dir {
+        Some(dir) if dir.is_dir() => Ok(open_command(dir)),
+        Some(_) => Err("The run folder no longer exists.".into()),
+        None => Err("There is no run folder to open.".into()),
+    }
 }
 
 impl Form {
@@ -692,11 +708,13 @@ impl Form {
                     form.elapsed = start.elapsed();
                 }
             }
-            Action::Finished(report) => {
+            Action::Finished(report, dir) => {
                 form.settings = false;
                 form.busy = false;
                 form.started = None;
                 form.result = report;
+                form.run_dir = dir;
+                form.note.clear();
             }
             Action::Progress(step) => form.progress = step,
             _ if form.busy => {}
@@ -762,16 +780,14 @@ impl Form {
                 form.reset();
             }
             Action::Trust(value) => form.trusted = value,
-            #[cfg(target_os = "macos")]
             Action::Reveal => {
-                if let Some(path) = form
-                    .result
-                    .lines()
-                    .last()
-                    .and_then(|l| l.strip_prefix("Run folder: "))
-                {
-                    let _ = Command::new("/usr/bin/open").arg(path).spawn();
-                }
+                form.note = match reveal_plan(form.run_dir.as_deref()) {
+                    Ok((program, args)) => match Command::new(program).args(args).spawn() {
+                        Ok(_) => String::new(),
+                        Err(e) => format!("Could not open the run folder. {e}"),
+                    },
+                    Err(e) => e,
+                };
             }
             Action::Copy => return iced::clipboard::write(form.result.clone()),
             Action::Run if form.trusted => {
@@ -794,17 +810,18 @@ impl Form {
                 request.updates = Some(tx);
                 let (finish, done) = iced::futures::channel::oneshot::channel();
                 std::thread::spawn(move || {
+                    let mut kept = None;
                     let report = request
-                        .start(&dest)
+                        .start(&dest, &mut kept)
                         .unwrap_or_else(|e| format!("Stopped. {e}"));
-                    let _ = finish.send(report);
+                    let _ = finish.send((report, kept));
                 });
                 use iced::futures::StreamExt;
                 let final_report = iced::futures::stream::once(async move {
-                    Action::Finished(
-                        done.await
-                            .unwrap_or_else(|_| "Runner stopped unexpectedly.".into()),
-                    )
+                    let (report, dir) = done
+                        .await
+                        .unwrap_or_else(|_| ("Runner stopped unexpectedly.".into(), None));
+                    Action::Finished(report, dir)
                 });
                 return Task::run(rx.map(Action::Progress).chain(final_report), Message::Port);
             }
@@ -891,6 +908,8 @@ impl Form {
     fn reset(&mut self) {
         self.trusted = false;
         self.result.clear();
+        self.run_dir = None;
+        self.note.clear();
     }
 
     fn controls(&self) -> Element<'_, Message> {
@@ -1062,7 +1081,7 @@ impl Form {
         .spacing(16)
         .into()
     }
-    fn start(&self, dest: &Path) -> Result<String, String> {
+    fn start(&self, dest: &Path, kept: &mut Option<PathBuf>) -> Result<String, String> {
         let tool = which("rust-anything").ok_or(
             "Install Rust Anything with cargo install rust-anything, then restart Rustify.",
         )?;
@@ -1083,10 +1102,20 @@ impl Form {
         if !self.agent.is_empty() && which(&self.agent).is_none() {
             return Err(format!("Install {} and sign in first.", self.agent));
         }
-        self.launch(dest, &tool)
+        self.launch_kept(dest, &tool, kept)
     }
 
+    #[cfg(test)]
     fn launch(&self, dest: &Path, tool: &Path) -> Result<String, String> {
+        self.launch_kept(dest, tool, &mut None)
+    }
+
+    fn launch_kept(
+        &self,
+        dest: &Path,
+        tool: &Path,
+        kept: &mut Option<PathBuf>,
+    ) -> Result<String, String> {
         if !self.trusted {
             return Err("Confirm the workload first.".into());
         }
@@ -1128,7 +1157,9 @@ impl Form {
             return Err("Commit your source before running.".into());
         }
         if self.scope != Scope::Function {
-            return whole::run(self, dir.keep(), tool, &args);
+            let root = dir.keep();
+            *kept = Some(root.clone());
+            return whole::run(self, root, tool, &args);
         }
         let log = fs::File::create(dir.path().join("run.log")).map_err(|e| e.to_string())?;
         let report = fs::File::create(dir.path().join("report.json")).map_err(|e| e.to_string())?;
@@ -1156,6 +1187,7 @@ impl Form {
             .spawn()
             .map_err(|e| format!("Could not start Rust Anything. {e}"))?;
         let folder = dir.keep();
+        *kept = Some(folder.clone());
         if let Some(tx) = &self.updates {
             let mut last = String::new();
             let _ = tx.unbounded_send("Profiling the workload…".into());
@@ -1285,6 +1317,33 @@ mod tests {
             let _ = f.update(Message::Port(a));
         }
         assert!(!f.settings && f.hide_pipeline && f.hide_log && !f.trusted);
+    }
+    #[test]
+    fn run_folder_opens_directly_with_one_argument() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("my run; echo hi & dir");
+        fs::create_dir(&dir).unwrap();
+        let (program, args) = reveal_plan(Some(&dir)).unwrap();
+        assert!(["/usr/bin/open", "explorer", "xdg-open"].contains(&program));
+        assert_eq!(args, vec![dir.as_os_str().to_owned()]);
+        fs::remove_dir(&dir).unwrap();
+        assert_eq!(
+            reveal_plan(Some(&dir)).unwrap_err(),
+            "The run folder no longer exists."
+        );
+        assert!(reveal_plan(None).is_err());
+    }
+    #[test]
+    fn missing_run_folder_shows_a_note_and_a_new_run_clears_it() {
+        let mut f = Form {
+            run_dir: Some(PathBuf::from("definitely/not/here")),
+            result: "x".into(),
+            ..Default::default()
+        };
+        let _ = f.update(Message::Port(Action::Reveal));
+        assert_eq!(f.note, "The run folder no longer exists.");
+        let _ = f.update(Message::Port(Action::Function("f".into())));
+        assert!(f.run_dir.is_none() && f.note.is_empty());
     }
     #[test]
     fn manual_handoff_never_starts_an_agent() {
