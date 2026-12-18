@@ -3286,56 +3286,63 @@ impl Form {
                 .map(|s| with_note(s, &note))
                 .map_err(|e| with_note(e, &note));
         }
-        let log = fs::File::create(dir.path().join("run.log")).map_err(|e| e.to_string())?;
-        let report = fs::File::create(dir.path().join("report.json")).map_err(|e| e.to_string())?;
-        let mut cmd = process(tool);
-        cmd.env("PATH", tool_path())
-            .current_dir(&repo)
-            .args(["go", "--json"]);
-        if !self.function.trim().is_empty() {
-            cmd.args(["--function", self.function.trim()]);
-        }
-        if !self.agent.is_empty() {
-            let agent = if !self.custom && self.agent == "opencode" {
-                "opencode run"
-            } else {
-                &self.agent
-            };
-            cmd.args(["--agent", agent]);
-        }
-        let mut child = cmd
-            .arg("--")
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(log)
-            .stdout(report)
-            .spawn()
-            .map_err(|e| format!("Could not start Rust Anything. {e}"))?;
-        let folder = dir.keep();
-        *kept = Some(folder.clone());
-        track(child.id(), true);
-        if let Some(tx) = &self.updates {
-            let mut last = String::new();
-            let mut tail = LogTail::default();
-            let _ = tx.unbounded_send("Profiling the workload…".into());
-            while matches!(child.try_wait(), Ok(None)) {
-                if let Some(stage) = tail.poll(&folder)
-                    && stage != last
-                {
-                    last = stage.clone();
-                    let _ = tx.unbounded_send(stage);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(300));
+        // Errors carry the submodule warning too: it was computed before anything could fail.
+        let function_run = || -> Result<String, String> {
+            let log = fs::File::create(dir.path().join("run.log")).map_err(|e| e.to_string())?;
+            let report =
+                fs::File::create(dir.path().join("report.json")).map_err(|e| e.to_string())?;
+            let mut cmd = process(tool);
+            cmd.env("PATH", tool_path())
+                .current_dir(&repo)
+                .args(["go", "--json"]);
+            if !self.function.trim().is_empty() {
+                cmd.args(["--function", self.function.trim()]);
             }
-        }
-        let status = child.wait();
-        track(child.id(), false);
-        let status = status.map_err(|e| format!("{e} in {}", folder.display()))?;
-        let shown = report_text(status.success(), &folder.join("report.json"));
-        Ok(with_note(
-            format!("{shown}\nFiles and run.log in {}", folder.display()),
-            &note,
-        ))
+            if !self.agent.is_empty() {
+                let agent = if !self.custom && self.agent == "opencode" {
+                    "opencode run"
+                } else {
+                    &self.agent
+                };
+                cmd.args(["--agent", agent]);
+            }
+            let mut child = cmd
+                .arg("--")
+                .args(args)
+                .stdin(Stdio::null())
+                .stderr(log)
+                .stdout(report)
+                .spawn()
+                .map_err(|e| format!("Could not start Rust Anything. {e}"))?;
+            let folder = dir.keep();
+            *kept = Some(folder.clone());
+            track(child.id(), true);
+            if let Some(tx) = &self.updates {
+                let mut last = String::new();
+                let mut tail = LogTail::default();
+                let _ = tx.unbounded_send("Profiling the workload…".into());
+                while matches!(child.try_wait(), Ok(None)) {
+                    if let Some(stage) = tail.poll(&folder)
+                        && stage != last
+                    {
+                        last = stage.clone();
+                        let _ = tx.unbounded_send(stage);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+            }
+            let status = child.wait();
+            track(child.id(), false);
+            let status = status.map_err(|e| format!("{e} in {}", folder.display()))?;
+            let shown = report_text(status.success(), &folder.join("report.json"));
+            Ok(format!(
+                "{shown}\nFiles and run.log in {}",
+                folder.display()
+            ))
+        };
+        function_run()
+            .map(|s| with_note(s, &note))
+            .map_err(|e| with_note(e, &note))
     }
 }
 
@@ -3727,6 +3734,43 @@ mod tests {
         assert!(missing_submodules(&copy).is_empty());
         assert_eq!(with_note("Done".into(), ""), "Done");
         assert_eq!(with_note("Done".into(), "Warning"), "Done\nWarning");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_function_run_that_cannot_start_still_shows_the_submodule_warning() {
+        let root = tempfile::tempdir().unwrap();
+        let lib = root.path().join("lib");
+        fs::create_dir(&lib).unwrap();
+        fixture_git(&lib, &["init", "-q"]);
+        fs::write(lib.join("data.txt"), "x").unwrap();
+        fixture_git(&lib, &["add", "."]);
+        fixture_git(&lib, &["commit", "-qm", "lib"]);
+        let main = root.path().join("main");
+        fs::create_dir(&main).unwrap();
+        fixture_git(&main, &["init", "-q"]);
+        fs::write(main.join("a.txt"), "a").unwrap();
+        fixture_git(&main, &["add", "."]);
+        fixture_git(
+            &main,
+            &["submodule", "add", "-q", lib.to_str().unwrap(), "vendor"],
+        );
+        fixture_git(&main, &["commit", "-qm", "with submodule"]);
+        let form = Form {
+            source: Some(main),
+            workload: "fixture-workload".into(),
+            scope: Scope::Function,
+            trusted: true,
+            ..Default::default()
+        };
+        let err = form
+            .launch(
+                &root.path().join("ports"),
+                &root.path().join("no-such-tool"),
+            )
+            .unwrap_err();
+        assert!(err.starts_with("Could not start Rust Anything."), "{err}");
+        assert!(err.contains("1 Git submodule is empty"), "{err}");
     }
 
     #[test]
