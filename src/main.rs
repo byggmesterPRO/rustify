@@ -108,6 +108,29 @@ fn small(s: &str) -> iced::widget::Text<'_> {
 fn label(s: &str) -> iced::widget::Text<'_> {
     text(s).size(16).font(BOLD).color(PAPER)
 }
+fn preview(workload: &str) -> Vec<String> {
+    if workload.trim().is_empty() {
+        return vec![];
+    }
+    let Some(args) = shlex::split(workload).filter(|a| !a.is_empty()) else {
+        return vec!["Warning: unmatched quote. Rustify cannot run this command.".into()];
+    };
+    let mut lines = vec![format!("Runs: {:?}", args[0])];
+    lines.extend(
+        args[1..]
+            .iter()
+            .enumerate()
+            .map(|(i, a)| format!("Argument {}: {a:?}", i + 1)),
+    );
+    let op = |a: &String| {
+        a.contains(['|', '&', ';', '<', '>'])
+            && a.chars().all(|c| "|&;<>".contains(c) || c.is_ascii_digit())
+    };
+    if args.iter().any(op) {
+        lines.push("Warning: there is no shell. |, &, ;, < and > are passed as plain arguments, not run as pipes, redirects or chained commands.".into());
+    }
+    lines
+}
 fn counts(line: &str) -> Option<(u64, u64)> {
     let pair = line
         .strip_suffix(" cases matched")
@@ -1164,6 +1187,17 @@ impl Form {
                 )
             ]
             .spacing(9),
+            preview(&self.workload)
+                .into_iter()
+                .fold(column![].spacing(4), |c, l| {
+                    let warn = l.starts_with("Warning");
+                    c.push(
+                        text(l)
+                            .size(14)
+                            .font(Font::with_name("IBM Plex Mono"))
+                            .color(if warn { MELON } else { PAPER }),
+                    )
+                }),
             tools,
             column![
                 checkbox(self.trusted)
@@ -1534,6 +1568,40 @@ mod tests {
         assert!(summary(false, &valid).starts_with("No verified"));
         assert!(summary(true, &valid).contains("22/22"));
         assert!(summary(true, &json!({"stage":"waiting_for_port"})).starts_with("Task prepared"));
+    }
+
+    #[test]
+    fn preview_shows_the_parsed_command() {
+        assert!(preview("  ").is_empty());
+        assert_eq!(
+            preview(r#"python3 "my app.py" 'a b'"#),
+            [
+                "Runs: \"python3\"",
+                "Argument 1: \"my app.py\"",
+                "Argument 2: \"a b\""
+            ]
+        );
+        assert_eq!(preview("python3 'unfinished").len(), 1);
+        assert!(preview("python3 'unfinished")[0].contains("unmatched quote"));
+        assert!(
+            preview("go run .")
+                .iter()
+                .all(|l| !l.starts_with("Warning"))
+        );
+        assert!(
+            preview("python3 'a|b.py'")
+                .iter()
+                .all(|l| !l.starts_with("Warning"))
+        );
+        for c in [
+            "cat a | grep b",
+            "make && make test",
+            "ls ; ls",
+            "run > out.txt",
+            "run 2>&1",
+        ] {
+            assert!(preview(c).last().unwrap().starts_with("Warning"), "{c}");
+        }
     }
 
     #[test]
