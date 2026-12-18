@@ -6,6 +6,7 @@
 - Added checks that run formatting, Clippy and the tests on Linux, macOS and Windows for every pull request.
 - Added a check of the workload command's runtime (Python, Node.js, Go, Ruby, Java) that shows the resolved executable or a missing-runtime hint before a run; other commands run as before.
 - Added the short Git commit and a warning about staged, unstaged and untracked files under the chosen project.
+- Explained why a newly initialized repository with no commit cannot run and how to make the first commit.
 - Added the MIT license to desktop packaging and documented how to contribute and report security issues.
 - CLI run reports now show how many duplicate inputs the recorder omitted.
 
