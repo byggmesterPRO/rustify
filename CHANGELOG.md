@@ -10,6 +10,7 @@
 - Added a preview of the executable and each argument under the workload field, with warnings for unmatched quotes and for pipes, redirects or chained commands that would be passed as plain arguments.
 - Added the MIT license to desktop packaging and documented how to contribute and report security issues.
 - CLI run reports now show how many duplicate inputs the recorder omitted.
+- Added an Open run folder button on every platform that opens the actual run folder in the file manager, and shows a message if the folder was deleted.
 
 ## [0.2.0](https://github.com/erkamyaman/rustify/releases/tag/v0.2.0)
 
