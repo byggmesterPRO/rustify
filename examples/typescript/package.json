@@ -1,0 +1,5 @@
+{
+  "name": "rustify-typescript-example",
+  "type": "module",
+  "main": "score.ts"
+}

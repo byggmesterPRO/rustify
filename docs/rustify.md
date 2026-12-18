@@ -81,6 +81,27 @@ git commit -m "Add score workload"
 3. To try a port, select a configured Claude Code, Codex or OpenCode CLI. You can also choose **Local adapter** and enter one executable name on PATH. It must accept the task on standard input and write src/port.rs. Keep secrets out of the workload and adapter name.
 4. Confirm the tool and click **Port and verify**. Keep Rustify open during the run. Each run starts from the latest commit in a new copy.
 
+### Replay a TypeScript function from the CLI
+
+Use [Rust Anything 6.1.0](https://github.com/erkamyaman/rust-anything/releases/tag/v6.1.0), Node.js 24 with npm, and Rust 1.97 or newer with Cargo and the platform C build tools. No desktop app, model account or coding agent is needed. The first run may download build dependencies.
+
+From a fresh Rustify clone, build the bridge for the [TypeScript example](../examples/typescript/score.ts) and record only its three [explicit inputs](../examples/typescript/cases.jsonl):
+
+```sh
+cd examples/typescript
+rust-anything bridge . score.ts --kind napi --out ../../target/typescript-score
+rust-anything record ../../target/typescript-score --count 0 --inputs cases.jsonl
+```
+
+The optional `bump` defaults to `2` when omitted, but `0` is a valid override. The three calls return `7`, `8` and `5`, respectively. Copy the [example port](../examples/typescript/port.rs) over `../../target/typescript-score/src/port.rs` (`cp` on macOS/Linux, `Copy-Item` in PowerShell), then build and replay:
+
+```sh
+rust-anything build ../../target/typescript-score
+rust-anything diff ../../target/typescript-score
+```
+
+The replay exits with status `0` and reports `3/3 cases match`. To see a failure, change `unwrap_or(2.0)` to `unwrap_or(3.0)` in the **generated crate's** `src/port.rs`, then rerun both commands. The replay exits with status `1` and reports `2/3 cases match`: `score(5)` expected `7` but got `8`. Restore `unwrap_or(2.0)` and rebuild to make the replay pass again. The example only verifies these three calls; it does not switch the original TypeScript to Rust.
+
 ## Choose a handoff
 
 Select DeepSeek to prepare a task for manual sharing. No DeepSeek request is made. Use Task only for Gemini or Antigravity. Read the task and remove any private material before sharing it.

@@ -18,6 +18,7 @@
 - Added generated and workload call counts next to the replay result, with a warning when no workload calls were captured.
 - Added a plain "Performance was not measured" line to verified runs and CLI/HTTP replays that have no speed result, and a separate "Slower than the original" line for measured slowdowns.
 - Changed the live progress display to read only the new part of run.log on each update.
+- Added a stand-alone TypeScript example that shows a passing replay and a deliberate mismatch.
 
 ## [0.2.0](https://github.com/erkamyaman/rustify/releases/tag/v0.2.0)
 
