@@ -44,8 +44,12 @@ jobs:
           cp assets/fonts/OFL-*.txt dist/
           cp assets/tools/LICENSE.txt dist/LobeHub-LICENSE.txt
           ./dist/rust-anything${{ matrix.exe }} --version
-          tar czf rustify-ra-${{ matrix.triplet }}.tar.gz -C dist .
+          if [[ "${{ runner.os }}" == Windows ]]; then
+            (cd dist && 7z a -tzip ../rustify-ra-${{ matrix.triplet }}.zip . >/dev/null)
+          else
+            tar czf rustify-ra-${{ matrix.triplet }}.tar.gz -C dist .
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: rustify-ra-${{ matrix.triplet }}
-          path: rustify-ra-*.tar.gz
+          path: rustify-ra-${{ matrix.triplet }}.*
