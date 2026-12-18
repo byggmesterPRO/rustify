@@ -437,14 +437,15 @@ impl Form {
         .into_iter()
         .enumerate()
         {
+            let failed = matches!(
+                first,
+                "App replay incomplete" | "Replay mismatch." | "Gate failed."
+            );
+            let state = step_state(i, active, failed, task, !self.busy && active == Some(5));
             let current = active == Some(i);
-            let dim = task && i > 3;
+            let dim = state == Step::Skipped;
             let fill = current && i == 5;
-            let accent = if current
-                && matches!(
-                    first,
-                    "App replay incomplete" | "Replay mismatch." | "Gate failed."
-                ) {
+            let accent = if state == Step::Failed {
                 Color::from_rgb8(242, 115, 92)
             } else {
                 MELON
@@ -469,9 +470,10 @@ impl Form {
                         PAPER
                     })
                     .size(16),
-                text(if dim { "Skipped" } else { desc })
+                text(desc).size(12).color(if fill { INK } else { DUST }),
+                text(state.label())
                     .size(12)
-                    .color(if fill { INK } else { DUST })
+                    .color(if fill { INK } else { PAPER })
             ]
             .spacing(4);
             track = track.push(
@@ -1606,6 +1608,38 @@ fn shareable(report: &str) -> String {
     lines.join("\n")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Done,
+    Current,
+    Failed,
+    Skipped,
+    Pending,
+}
+
+impl Step {
+    fn label(self) -> &'static str {
+        match self {
+            Step::Done => "[x] Done",
+            Step::Current => "[>] Now",
+            Step::Failed => "[!] Failed",
+            Step::Skipped => "[-] Skipped",
+            Step::Pending => "[ ] Pending",
+        }
+    }
+}
+
+fn step_state(i: usize, active: Option<usize>, failed: bool, task: bool, finished: bool) -> Step {
+    match active {
+        _ if task && i > 3 => Step::Skipped,
+        Some(a) if i == a && failed => Step::Failed,
+        Some(a) if i == a && finished => Step::Done,
+        Some(a) if i == a => Step::Current,
+        Some(a) if i < a => Step::Done,
+        _ => Step::Pending,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1943,6 +1977,40 @@ mod tests {
         assert!(summary(true, &data).contains("3/3"));
         assert!(summary(false, &data).starts_with("No verified"));
         assert!(parse_report(br#"{"total":1}"#, &["total", "passed"]).is_err());
+    }
+    #[test]
+    fn stage_strip_states_read_without_color() {
+        let states = |a, failed, task, fin| {
+            (0..6)
+                .map(|i| step_state(i, a, failed, task, fin).label())
+                .collect::<Vec<_>>()
+        };
+        // Task only, waiting for a manual port: write step is current, review steps skipped.
+        assert_eq!(
+            states(Some(3), false, true, false),
+            [
+                "[x] Done",
+                "[x] Done",
+                "[x] Done",
+                "[>] Now",
+                "[-] Skipped",
+                "[-] Skipped"
+            ]
+        );
+        // Failed replay: earlier steps done, the replay step failed, the review not reached.
+        assert_eq!(
+            states(Some(4), true, false, false),
+            [
+                "[x] Done",
+                "[x] Done",
+                "[x] Done",
+                "[x] Done",
+                "[!] Failed",
+                "[ ] Pending"
+            ]
+        );
+        assert_eq!(states(Some(5), false, false, true)[5], "[x] Done");
+        assert_eq!(states(None, false, false, false)[0], "[ ] Pending");
     }
     #[test]
     fn never_report_a_false_pass() {
