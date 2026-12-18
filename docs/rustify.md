@@ -120,6 +120,10 @@ You can also show or hide the workflow stages and live log for this session. The
 
 Use **Copy report** to save the result, or **Copy summary** to share only the stage, case counts and measured speed, with no paths or log text. On macOS, copies and logs live in `~/Library/Application Support/Rustify RA/ports`. Review logs for sensitive information before sharing. Remove old copies when finished.
 
+## Troubleshooting
+
+[Compare Finder and Terminal tool lookup and review run artifacts before sharing](diagnostics.md).
+
 ## What can run
 
 Only open trusted source projects. The workload and your chosen tool run with your permissions. They can read files outside the copy. Your agent may send code to a provider and incur charges. Task only still executes the workload.
