@@ -4,6 +4,7 @@
 
 - Added an option to stop after one coding tool attempt on CLI and HTTP ports.
 - Added checks that run formatting, Clippy and the tests on Linux, macOS and Windows for every pull request.
+- Added a check of the workload command's runtime (Python, Node.js, Go, Ruby, Java) that shows the resolved executable or a missing-runtime hint before a run; other commands run as before.
 - Added the MIT license to desktop packaging and documented how to contribute and report security issues.
 - CLI run reports now show how many duplicate inputs the recorder omitted.
 
