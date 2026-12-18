@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added a check of the workload command's runtime (Python, Node.js, Go, Ruby, Java) that shows the resolved executable or a missing-runtime hint before a run; other commands run as before.
 - Added the MIT license to desktop packaging and documented how to contribute and report security issues.
 
 ## [0.2.0](https://github.com/erkamyaman/rustify/releases/tag/v0.2.0)

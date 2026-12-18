@@ -46,7 +46,10 @@ fn main() -> iced::Result {
 }
 
 fn tool_path() -> std::ffi::OsString {
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    tool_dirs(std::env::var_os("PATH").unwrap_or_default())
+}
+
+fn tool_dirs(path: std::ffi::OsString) -> std::ffi::OsString {
     let mut dirs: Vec<_> = std::env::split_paths(&path)
         .filter(|p| p.is_absolute())
         .collect();
@@ -77,8 +80,12 @@ fn tool_path() -> std::ffi::OsString {
 }
 
 fn which(name: &str) -> Option<PathBuf> {
+    which_in(name, &tool_path())
+}
+
+fn which_in(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    std::env::split_paths(&tool_path())
+    std::env::split_paths(path)
         .filter(|d| d.is_absolute())
         .map(|d| d.join(&file))
         .find(|p| p.is_file())
@@ -828,6 +835,21 @@ fn suggest(dir: &Path) -> &'static str {
     }
 }
 
+fn runtime_note(command: &str, path: &std::ffi::OsStr) -> Option<Result<PathBuf, String>> {
+    let first = shlex::split(command)?.into_iter().next()?;
+    let (name, hint) = match first.as_str() {
+        "python3" | "python" => (first.as_str(), "Python 3"),
+        "node" => ("node", "Node.js"),
+        "go" => ("go", "Go"),
+        "ruby" => ("ruby", "Ruby"),
+        "java" => ("java", "Java"),
+        _ => return None,
+    };
+    Some(which_in(name, path).ok_or_else(|| {
+        format!("{name} was not found on PATH. Install {hint}, then restart Rustify, or enter another command.")
+    }))
+}
+
 fn progress(folder: &Path) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = fs::File::open(folder.join("run.log")).ok()?;
@@ -1045,7 +1067,19 @@ impl Form {
                         "Start a server that reads PORT. Add JSONL requests for your routes.",
                     Scope::Function =>
                         "Use a command that exercises the function in a fresh clone.",
-                })
+                }),
+                column(
+                    match runtime_note(&self.workload, &tool_path()) {
+                        Some(Ok(p)) => Some(
+                            text(format!("Runtime: {}", p.display()))
+                                .size(14)
+                                .color(DUST)
+                        ),
+                        Some(Err(e)) => Some(text(e).size(14).color(MELON)),
+                        None => None,
+                    }
+                    .map(Element::from)
+                )
             ]
             .spacing(9),
             tools,
@@ -1102,6 +1136,9 @@ impl Form {
         let args = shlex::split(&self.workload)
             .filter(|a| a.first().is_some_and(|s| !s.is_empty()))
             .ok_or("Check the command and its quotes.")?;
+        if let Some(Err(e)) = runtime_note(&self.workload, &tool_path()) {
+            return Err(e);
+        }
         fs::create_dir_all(dest).map_err(|e| e.to_string())?;
         let dir = tempfile::Builder::new()
             .prefix("port-")
@@ -1271,6 +1308,35 @@ mod tests {
             progress(root.path()).unwrap(),
             "Checking replay and quality gates…\n1211/1211 cases matched\n1000 workload calls captured"
         );
+    }
+    #[test]
+    fn runtime_is_resolved_or_explained() {
+        let bin = tempfile::tempdir().unwrap();
+        let path = std::env::join_paths([bin.path()]).unwrap();
+        let exe = |n: &str| format!("{n}{}", std::env::consts::EXE_SUFFIX);
+        let err = runtime_note("node main.js", &path).unwrap().unwrap_err();
+        assert!(err.contains("node was not found") && err.contains("Install Node.js"));
+        assert!(runtime_note("python3 main.py", &path).unwrap().is_err());
+        fs::write(bin.path().join(exe("node")), "").unwrap();
+        let found = runtime_note("node main.js", &path).unwrap().unwrap();
+        assert_eq!(found, bin.path().join(exe("node")));
+        assert!(runtime_note("python3 main.py", &path).unwrap().is_err());
+        assert!(runtime_note("./run-it.sh --fast", &path).is_none());
+        assert!(runtime_note("make bench", &path).is_none());
+        assert!(runtime_note("node 'unfinished", &path).is_none());
+    }
+    #[test]
+    fn custom_commands_still_launch() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join(".git")).unwrap();
+        let form = Form {
+            source: Some(root.path().into()),
+            workload: "my-own-runner --fast".into(),
+            trusted: true,
+            ..Default::default()
+        };
+        let err = form.launch(root.path(), Path::new("unused")).unwrap_err();
+        assert!(!err.contains("PATH"));
     }
     #[test]
     fn settings_survive_project_changes() {
