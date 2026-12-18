@@ -26,7 +26,6 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev
       - run: rustup component add rustfmt clippy
-      - if: runner.os == 'Linux'
-        run: cargo fmt --check
+      - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked

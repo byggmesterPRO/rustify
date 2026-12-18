@@ -68,14 +68,15 @@ fn shown(s: &str) -> String {
     if s.chars().nth(300).is_some() {
         out.push('…');
     }
-    out
+    // Report fields are line-based. Keep every argument inside the hidden input row.
+    out.replace('\r', "\\r").replace('\n', "\\n")
 }
 
 pub fn first_mismatch(report: &Value) -> Option<String> {
     let case = report["failures"].get(0)?;
     let problem = case["problems"].get(0)?;
-    let name = case["case"].as_str()?;
-    let field = problem["field"].as_str().unwrap_or("output");
+    let name = shown(case["case"].as_str()?);
+    let field = shown(problem["field"].as_str().unwrap_or("output"));
     let at = &problem["at"];
     let mut out = format!("First mismatch: {name}, {field}");
     if let (Some(line), Some(col)) = (at["line"].as_u64(), at["column"].as_u64()) {
@@ -404,6 +405,20 @@ mod tests {
         let text = first_mismatch(&v).unwrap();
         assert!(text.chars().count() < 800, "{}", text.chars().count());
         assert!(text.contains('…'));
+    }
+
+    #[test]
+    fn multiline_input_stays_on_the_hidden_row() {
+        let mut v = real_failure();
+        v["failures"][0]["args"] = json!(["hello\r\nprivate"]);
+        let text = first_mismatch(&v).unwrap();
+        assert!(text.ends_with(r"Input: hello\r\nprivate"));
+        assert!(
+            !text
+                .lines()
+                .filter(|l| !l.starts_with("Input: "))
+                .any(|l| l.contains("private"))
+        );
     }
 
     #[test]
