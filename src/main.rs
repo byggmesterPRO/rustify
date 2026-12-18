@@ -2661,6 +2661,51 @@ fn snapshot(dir: &Path) -> String {
     }
 }
 
+// Windows canonicalize returns \\?\ paths, which git clone reads as a host name.
+// None when the path without the prefix would name another file: Windows trims a
+// trailing dot or space from each name and reads CON, NUL, COM1 and so on as devices.
+fn plain_path(path: PathBuf) -> Option<PathBuf> {
+    let Some(s) = path.to_str() else {
+        return Some(path);
+    };
+    let (head, rest) = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        (r"\\", rest)
+    } else if let Some(rest) = s
+        .strip_prefix(r"\\?\")
+        .filter(|r| r.as_bytes().get(1) == Some(&b':') && r.as_bytes()[0].is_ascii_alphabetic())
+    {
+        ("", rest)
+    } else {
+        return Some(path);
+    };
+    let device = |name: &str| {
+        let stem = name
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(' ')
+            .to_ascii_uppercase();
+        let (port, digit) = if stem.is_char_boundary(3) {
+            stem.split_at(3)
+        } else {
+            ("", "")
+        };
+        matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (matches!(port, "COM" | "LPT")
+                && matches!(
+                    digit,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                ))
+    };
+    if rest
+        .split('\\')
+        .any(|c| c.ends_with(['.', ' ']) || device(c))
+    {
+        return None;
+    }
+    Some(PathBuf::from(format!("{head}{rest}")))
+}
+
 fn suggest(dir: &Path) -> &'static str {
     if dir.join("main.py").is_file() {
         "python3 main.py"
@@ -3181,7 +3226,9 @@ impl Form {
             .as_ref()
             .ok_or("Choose a project.")?
             .canonicalize()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())
+            .map(plain_path)?
+            .ok_or("Rename the folders in this path whose names end in a dot or space or are device names such as CON, then choose it again.")?;
         if !source.is_dir() || !source.join(".git").exists() {
             return Err("Choose the root of a local Git project with a commit.".into());
         }
@@ -4475,6 +4522,121 @@ mod tests {
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "First commit"]);
         assert!(!run().contains("no commit yet"));
+    }
+
+    #[test]
+    fn clone_a_committed_project() {
+        let root = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .current_dir(root.path())
+                    .args([
+                        "-c",
+                        "user.name=Fixture",
+                        "-c",
+                        "user.email=fixture@example.invalid"
+                    ])
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            )
+        };
+        git(&["init", "-q"]);
+        fs::write(root.path().join("main.py"), "print(1)\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "First commit"]);
+        let form = Form {
+            source: Some(root.path().into()),
+            workload: "fixture-workload".into(),
+            trusted: true,
+            ..Default::default()
+        };
+        let ports = tempfile::tempdir().unwrap();
+        let missing = ports.path().join("no-such-tool");
+        let err = form.launch(ports.path(), &missing).unwrap_err();
+        assert!(err.starts_with("Could not start Rust Anything"), "{err}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn never_clone_a_sibling_of_a_trailing_dot_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        let commit = |dir: &Path| {
+            fs::create_dir(dir).unwrap();
+            for args in [
+                &["init", "-q"][..],
+                &["commit", "-q", "--allow-empty", "-m", "one"][..],
+            ] {
+                assert!(
+                    Command::new("git")
+                        .current_dir(dir)
+                        .args([
+                            "-c",
+                            "user.name=Fixture",
+                            "-c",
+                            "user.email=fixture@example.invalid"
+                        ])
+                        .args(args)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+        };
+        commit(&base.join("proj"));
+        let dotted = PathBuf::from(format!("{}.", base.join("proj").display()));
+        commit(&dotted);
+        let form = Form {
+            source: Some(dotted),
+            workload: "fixture-workload".into(),
+            trusted: true,
+            ..Default::default()
+        };
+        let ports = tempfile::tempdir().unwrap();
+        let err = form
+            .launch(ports.path(), &ports.path().join("no-such-tool"))
+            .unwrap_err();
+        assert!(err.starts_with("Rename the folders"), "{err}");
+    }
+
+    #[test]
+    fn plain_path_drops_the_verbatim_prefix() {
+        let cases = [
+            (r"\\?\C:\Users\me\project", Some(r"C:\Users\me\project")),
+            (
+                r"\\?\UNC\server\share\project",
+                Some(r"\\server\share\project"),
+            ),
+            (r"C:\Users\me\project", Some(r"C:\Users\me\project")),
+            ("/home/me/project.", Some("/home/me/project.")),
+            (r"\\?\GLOBALROOT\Device\X", Some(r"\\?\GLOBALROOT\Device\X")),
+            (
+                r"\\?\C:\work\console\COM10\project",
+                Some(r"C:\work\console\COM10\project"),
+            ),
+            (r"\\?\C:\work\project.", None),
+            (r"\\?\C:\work\a \project", None),
+            (r"\\?\UNC\server\share\nul.txt\project", None),
+            (r"\\?\C:\work\Com1\project", None),
+            (r"\\?\C:\work\con .x", None),
+            (r"\\?\C:\work\lpt².txt\project", None),
+            (
+                "\\\\?\\C:\\work\\con\u{a0}.txt",
+                Some("C:\\work\\con\u{a0}.txt"),
+            ),
+            (r"\\?\C:\work\COM0\project", Some(r"C:\work\COM0\project")),
+            (r"\\?\C:\work\ééé\ab", Some(r"C:\work\ééé\ab")),
+        ];
+        for (from, to) in cases {
+            assert_eq!(
+                plain_path(PathBuf::from(from)),
+                to.map(PathBuf::from),
+                "{from}"
+            );
+        }
     }
 
     #[test]
