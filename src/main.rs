@@ -502,10 +502,17 @@ impl Form {
                 );
             }
             content = content.push(scrollable(info).height(FILL)).push(
-                button("Copy report")
-                    .padding([10, 18])
-                    .style(key(false, false))
-                    .on_press(Message::Port(Action::Copy)),
+                row![
+                    button("Copy report")
+                        .padding([10, 18])
+                        .style(key(false, false))
+                        .on_press(Message::Port(Action::Copy)),
+                    button("Copy summary")
+                        .padding([10, 18])
+                        .style(key(false, false))
+                        .on_press(Message::Port(Action::CopySummary)),
+                ]
+                .spacing(10),
             );
         } else {
             let prepare = self.agent.is_empty() && !self.custom;
@@ -654,6 +661,7 @@ enum Action {
     Run,
     Finished(String),
     Copy,
+    CopySummary,
     #[cfg(target_os = "macos")]
     Reveal,
 }
@@ -774,6 +782,7 @@ impl Form {
                 }
             }
             Action::Copy => return iced::clipboard::write(form.result.clone()),
+            Action::CopySummary => return iced::clipboard::write(shareable(&form.result)),
             Action::Run if form.trusted => {
                 let mut request = form.clone();
                 form.progress = "Copying the latest commit…".into();
@@ -1242,10 +1251,84 @@ fn summary(ok: bool, data: &serde_json::Value) -> String {
     lines.join("\n")
 }
 
+const TITLES: [&str; 11] = [
+    "Verified and enabled in the copy",
+    "Verification passed",
+    "Task prepared. No port verified yet.",
+    "Slower than the original. Left off.",
+    "Too few recorded inputs.",
+    "Replay mismatch.",
+    "Gate failed.",
+    "Setup needed.",
+    "Recorded cases matched",
+    "App replay incomplete",
+    "No verified result. Check run.log and the installed Rust Anything version.",
+];
+
+fn shareable(report: &str) -> String {
+    let mut lines = Vec::new();
+    if let Some(title) = report.lines().next().filter(|t| TITLES.contains(t)) {
+        lines.push(title.to_string());
+    }
+    if let Some((m, c)) = report.lines().find_map(counts) {
+        lines.push(format!("{m}/{c} recorded calls matched."));
+    }
+    let speed = report
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("Function speedup in this run: ")?
+                .strip_suffix('×')?
+                .parse::<f64>()
+                .ok()
+        })
+        .filter(|v| v.is_finite() && *v > 0.0);
+    if let Some(speed) = speed {
+        lines.push(format!("Function speedup in this run: {speed:.2}×"));
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shareable_summary_keeps_only_stage_counts_and_speed() {
+        let data = json!({
+            "stage": "on", "cases": 22, "matched": 22, "speedup": 3.5,
+            "pick": {"function": "/Users/example/secret-project/parse"},
+            "task": r"Prompt: rewrite C:\Users\example\x with API_KEY=dummy-value",
+            "next": "cd /home/example/work",
+            "failed_checks": ["/Users/example/secret-project failed"],
+        });
+        let report = format!(
+            "{}\nFiles and run.log in /Users/example/secret-project/run\nRun folder: C:/Users/example/x",
+            summary(true, &data)
+        );
+        let out = shareable(&report);
+        assert_eq!(
+            out,
+            "Verified and enabled in the copy\n22/22 recorded calls matched.\nFunction speedup in this run: 3.50×"
+        );
+        for secret in [
+            "example",
+            "secret-project",
+            "Prompt",
+            "API_KEY",
+            "dummy-value",
+            "run.log",
+            "/Users",
+            "/home",
+            "C:",
+            "\\",
+        ] {
+            assert!(!out.contains(secret), "{secret}");
+        }
+        let odd = "Prompt: /Users/example/x\n3/4 cases matched\nAPI_KEY=dummy-value";
+        assert_eq!(shareable(odd), "3/4 recorded calls matched.");
+        assert_eq!(shareable(""), "");
+    }
 
     #[test]
     fn suggestions_and_live_progress_are_read_only() {

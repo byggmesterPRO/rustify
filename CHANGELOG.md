@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added a Copy summary button that shares only the stage, case counts and measured speed, with no paths, prompts or log text.
 - Added the MIT license to desktop packaging and documented how to contribute and report security issues.
 
 ## [0.2.0](https://github.com/erkamyaman/rustify/releases/tag/v0.2.0)
