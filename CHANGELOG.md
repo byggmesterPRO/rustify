@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added a preview of the executable and each argument under the workload field, with warnings for unmatched quotes and for pipes, redirects or chained commands that would be passed as plain arguments.
 - Added the MIT license to desktop packaging and documented how to contribute and report security issues.
 
 ## [0.2.0](https://github.com/erkamyaman/rustify/releases/tag/v0.2.0)
