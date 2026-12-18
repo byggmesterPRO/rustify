@@ -1099,13 +1099,19 @@ fn plain_path(path: PathBuf) -> Option<PathBuf> {
             .split('.')
             .next()
             .unwrap_or_default()
-            .trim_end()
+            .trim_end_matches(' ')
             .to_ascii_uppercase();
+        let (port, digit) = if stem.is_char_boundary(3) {
+            stem.split_at(3)
+        } else {
+            ("", "")
+        };
         matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || (stem.len() == 4
-                && (stem.starts_with("COM") || stem.starts_with("LPT"))
-                && stem.as_bytes()[3].is_ascii_digit()
-                && stem.as_bytes()[3] != b'0')
+            || (matches!(port, "COM" | "LPT")
+                && matches!(
+                    digit,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                ))
     };
     if rest
         .split('\\')
@@ -2479,6 +2485,13 @@ mod tests {
             (r"\\?\UNC\server\share\nul.txt\project", None),
             (r"\\?\C:\work\Com1\project", None),
             (r"\\?\C:\work\con .x", None),
+            (r"\\?\C:\work\lpt².txt\project", None),
+            (
+                "\\\\?\\C:\\work\\con\u{a0}.txt",
+                Some("C:\\work\\con\u{a0}.txt"),
+            ),
+            (r"\\?\C:\work\COM0\project", Some(r"C:\work\COM0\project")),
+            (r"\\?\C:\work\ééé\ab", Some(r"C:\work\ééé\ab")),
         ];
         for (from, to) in cases {
             assert_eq!(
