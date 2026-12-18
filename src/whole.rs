@@ -245,9 +245,10 @@ fn migrate(form: &Form, root: &Path, tool: &Path, args: &[String]) -> io::Result
     }
     let cargo = which("cargo").ok_or_else(|| io::Error::other("Install Rust with Cargo first."))?;
     let mut prompt = task.clone();
-    for turn in 1..=3 {
+    let attempts = if form.single_attempt { 1 } else { 3 };
+    for turn in 1..=attempts {
         stage(&format!(
-            "Writing and building the Rust port…\n{n} cases recorded\nAttempt {turn} of 3"
+            "Writing and building the Rust port…\n{n} cases recorded\nAttempt {turn} of {attempts}"
         ));
         agent(form, &work, &prompt, &log)?;
         let build = root.join(format!("build-{turn}"));
@@ -266,10 +267,12 @@ fn migrate(form: &Form, root: &Path, tool: &Path, args: &[String]) -> io::Result
             .output()?;
         log.write_all(&out.stderr)?;
         if !out.status.success() {
-            if turn == 3 {
-                return Err(io::Error::other(
-                    "Build failed after three attempts. See run.log.",
-                ));
+            if turn == attempts {
+                return Err(io::Error::other(if form.single_attempt {
+                    "Build failed. Automatic repairs are off. See run.log."
+                } else {
+                    "Build failed after three attempts. See run.log."
+                }));
             }
             let errors = String::from_utf8_lossy(&out.stderr)
                 .chars()
@@ -279,7 +282,7 @@ fn migrate(form: &Form, root: &Path, tool: &Path, args: &[String]) -> io::Result
             continue;
         }
         stage(&format!(
-            "Replaying the Rust app…\n{n} cases recorded\nAttempt {turn} of 3"
+            "Replaying the Rust app…\n{n} cases recorded\nAttempt {turn} of {attempts}"
         ));
         let check = root.join(format!("replay-{turn}"));
         fs::create_dir(&check)?;
@@ -305,7 +308,7 @@ fn migrate(form: &Form, root: &Path, tool: &Path, args: &[String]) -> io::Result
                 "Recorded cases matched\n{n}/{n} cases matched\nReview work/rust-port and replay-{turn}/rustify-app. {limited} Original unchanged.{duplicates}"
             ));
         }
-        if turn == 3 {
+        if turn == attempts {
             fs::write(root.join("report.json"), &replay.stdout)?;
             return Ok(format!(
                 "App replay incomplete\n{} of {n} matched. Review report.json before using this port.{duplicates}",
@@ -476,6 +479,28 @@ p=pathlib.Path('rust-port')
             .unwrap();
             fs::set_permissions(&adapter, fs::Permissions::from_mode(0o755)).unwrap();
         };
+        let once = Form {
+            single_attempt: true,
+            ..form.clone()
+        };
+        write(
+            r#"assert not (p/'src/main.rs').exists()
+(p/'src/main.rs').write_text('invalid')"#,
+        );
+        assert!(
+            once.launch(&root, &tool)
+                .unwrap_err()
+                .contains("Automatic repairs are off")
+        );
+        write(
+            r#"assert not (p/'src/main.rs').exists()
+(p/'src/main.rs').write_text('fn main() {}')"#,
+        );
+        let mismatch = run(&once);
+        assert!(mismatch.starts_with("App replay incomplete"));
+        let folder = Path::new(mismatch.rsplit_once("Run folder: ").unwrap().1);
+        assert!(folder.join("report.json").is_file());
+        assert!(!folder.join("build-2").exists());
         write(r#"(p/'src/main.rs').write_text('fn main() {}')"#);
         assert!(run(&form).starts_with("App replay incomplete"));
         write(

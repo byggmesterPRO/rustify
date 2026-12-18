@@ -650,6 +650,7 @@ enum Action {
     Scope(Scope),
     Agent(&'static str),
     Adapter(String),
+    SingleAttempt(bool),
     Trust(bool),
     Run,
     Finished(String),
@@ -672,6 +673,7 @@ struct Form {
     updates: Option<iced::futures::channel::mpsc::UnboundedSender<String>>,
     agent: String,
     custom: bool,
+    single_attempt: bool,
     deepseek: bool,
     trusted: bool,
     busy: bool,
@@ -739,6 +741,7 @@ impl Form {
                     source: Some(path),
                     hide_pipeline: form.hide_pipeline,
                     hide_log: form.hide_log,
+                    single_attempt: form.single_attempt,
                     ..Default::default()
                 }
             }
@@ -759,6 +762,10 @@ impl Form {
             }
             Action::Adapter(value) => {
                 form.agent = value;
+                form.reset();
+            }
+            Action::SingleAttempt(value) => {
+                form.single_attempt = value;
                 form.reset();
             }
             Action::Trust(value) => form.trusted = value,
@@ -1003,7 +1010,29 @@ impl Form {
                     .on_input_maybe((!self.busy).then_some(|s| Message::Port(Action::Adapter(s)))),
             );
         }
-        tools=tools.push(small(if app && !prepare {"Up to 3 attempts. Your tool can send code and replay differences to its provider and incur charges. Rustify builds and runs generated code."}else if self.deepseek{"Manual handoff. Review TASK.md before sharing it with DeepSeek. No files are sent automatically."}else if prepare{"Inspect the generated task before choosing an agent."}else{"Up to three turns. Your tool can run commands, send code to its provider and incur charges."}));
+        if app && !prepare {
+            tools = tools.push(
+                checkbox(self.single_attempt)
+                    .label("Stop after one attempt (no automatic repairs)")
+                    .text_size(14)
+                    .on_toggle_maybe(
+                        (!self.busy).then_some(|v| Message::Port(Action::SingleAttempt(v))),
+                    ),
+            );
+        }
+        tools = tools.push(small(if app && !prepare {
+            if self.single_attempt {
+                "One attempt. Your tool can send code to its provider and incur charges. Rustify builds and runs generated code."
+            } else {
+                "Up to 3 attempts. Your tool can send code and replay differences to its provider and incur charges. Rustify builds and runs generated code."
+            }
+        } else if self.deepseek {
+            "Manual handoff. Review TASK.md before sharing it with DeepSeek. No files are sent automatically."
+        } else if prepare {
+            "Inspect the generated task before choosing an agent."
+        } else {
+            "Up to three turns. Your tool can run commands, send code to its provider and incur charges."
+        }));
         let valid = self.trusted
             && self.source.is_some()
             && !self.workload.trim().is_empty()
@@ -1285,6 +1314,19 @@ mod tests {
             let _ = f.update(Message::Port(a));
         }
         assert!(!f.settings && f.hide_pipeline && f.hide_log && !f.trusted);
+    }
+    #[test]
+    fn changing_repairs_requires_approval_and_is_locked_while_busy() {
+        let mut form = Form {
+            trusted: true,
+            ..Form::default()
+        };
+        assert!(!form.single_attempt);
+        let _ = form.update(Message::Port(Action::SingleAttempt(true)));
+        assert!(form.single_attempt && !form.trusted);
+        form.busy = true;
+        let _ = form.update(Message::Port(Action::SingleAttempt(false)));
+        assert!(form.single_attempt);
     }
     #[test]
     fn manual_handoff_never_starts_an_agent() {

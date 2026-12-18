@@ -21,6 +21,8 @@ The demo uses a deterministic local adapter. Playback timing is edited.
 4. Choose a coding tool, approve the command and click **Migrate app and replay**. **Task only** stops after recording and writing the plan and task.
 5. Click **Open run folder**. Inspect `work/rust-port`, the numbered replay folders and the report before integrating anything.
 
+Select **Stop after one attempt** to review the first build failure or replay mismatch yourself. Rustify calls the coding tool once and skips automatic repairs. A successful build still runs through replay. This setting applies to CLI and HTTP ports for the current session.
+
 For a CLI, put one object per line in the cases file.
 
 ```jsonl
