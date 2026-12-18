@@ -3248,6 +3248,7 @@ fn read_report(path: &Path, need: &[&str]) -> Result<serde_json::Value, String> 
 }
 
 fn parse_report(bytes: &[u8], need: &[&str]) -> Result<serde_json::Value, String> {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     let data: serde_json::Value = serde_json::from_slice(bytes)
         .map_err(|e| format!("The report is malformed or cut off ({e}). Check run.log."))?;
     let missing: Vec<_> = need
@@ -3255,11 +3256,14 @@ fn parse_report(bytes: &[u8], need: &[&str]) -> Result<serde_json::Value, String
         .copied()
         .filter(|k| data.get(k).is_none())
         .collect();
-    if !data.is_object() || !missing.is_empty() {
+    if !missing.is_empty() {
         return Err(format!(
             "The report is incomplete, missing {}. Check run.log.",
             missing.join(", ")
         ));
+    }
+    if !data.is_object() {
+        return Err("The report is incomplete, expected a JSON object. Check run.log.".into());
     }
     Ok(data)
 }
@@ -4389,5 +4393,14 @@ pathlib.Path("src/port.rs").write_text("pub fn score(_s: String) -> Result<i64, 
 "#).unwrap();
         assert!(run(&form).starts_with("Replay mismatch."));
         assert!(!src.join("rust").exists());
+    }
+
+    #[test]
+    fn parse_report_strips_bom_and_rejects_non_object() {
+        let bom_ok = b"\xEF\xBB\xBF{\"stage\":\"passed\"}";
+        assert_eq!(parse_report(bom_ok, &["stage"]).unwrap()["stage"], "passed");
+
+        let arr_err = parse_report(b"[]", &[]).unwrap_err();
+        assert!(arr_err.contains("expected a JSON object"), "{arr_err}");
     }
 }
