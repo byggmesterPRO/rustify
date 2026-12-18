@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Added the MIT license to desktop packaging and documented how to contribute and report security issues.
+- Added a plain "Performance was not measured" line to verified runs and CLI/HTTP replays that have no speed result, and a separate "Slower than the original" line for measured slowdowns.
 
 ## [0.2.0](https://github.com/erkamyaman/rustify/releases/tag/v0.2.0)
 
