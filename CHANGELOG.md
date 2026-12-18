@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Explained why a newly initialized repository with no commit cannot run and how to make the first commit.
 - Added the MIT license to desktop packaging and documented how to contribute and report security issues.
 
 ## [0.2.0](https://github.com/erkamyaman/rustify/releases/tag/v0.2.0)

@@ -1102,6 +1102,14 @@ impl Form {
         let args = shlex::split(&self.workload)
             .filter(|a| a.first().is_some_and(|s| !s.is_empty()))
             .ok_or("Check the command and its quotes.")?;
+        if Command::new("git")
+            .current_dir(&source)
+            .args(["rev-parse", "--verify", "-q", "HEAD"])
+            .output()
+            .is_ok_and(|o| o.status.code() == Some(1))
+        {
+            return Err("This repository has no commit yet. Run git add -A, then git commit -m \"First commit\", and choose it again.".into());
+        }
         fs::create_dir_all(dest).map_err(|e| e.to_string())?;
         let dir = tempfile::Builder::new()
             .prefix("port-")
@@ -1335,6 +1343,41 @@ mod tests {
         assert!(run(&form).contains("quotes"));
         form.reset();
         assert!(!form.trusted);
+    }
+
+    #[test]
+    fn explain_a_repository_without_a_commit() {
+        let root = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .current_dir(root.path())
+                    .args([
+                        "-c",
+                        "user.name=Fixture",
+                        "-c",
+                        "user.email=fixture@example.invalid"
+                    ])
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            )
+        };
+        git(&["init", "-q"]);
+        let form = Form {
+            source: Some(root.path().into()),
+            workload: "python3 main.py".into(),
+            trusted: true,
+            ..Default::default()
+        };
+        let ports = tempfile::tempdir().unwrap();
+        let run = || form.launch(ports.path(), Path::new("unused")).unwrap_err();
+        assert!(run().contains("no commit yet") && run().contains("git commit -m"));
+        fs::write(root.path().join("main.py"), "print(1)\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "First commit"]);
+        assert!(!run().contains("no commit yet"));
     }
 
     #[test]
