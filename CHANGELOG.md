@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added an option to stop after one coding tool attempt on CLI and HTTP ports.
 - Added the MIT license to desktop packaging and documented how to contribute and report security issues.
 
 ## [0.2.0](https://github.com/erkamyaman/rustify/releases/tag/v0.2.0)
