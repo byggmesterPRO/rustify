@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Added the MIT license to desktop packaging and documented how to contribute and report security issues.
+- Changed the live progress display to read only the new part of run.log on each update.
 
 ## [0.2.0](https://github.com/erkamyaman/rustify/releases/tag/v0.2.0)
 

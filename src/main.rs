@@ -828,6 +828,53 @@ fn suggest(dir: &Path) -> &'static str {
     }
 }
 
+fn stage_of(line: &str) -> &'static str {
+    match line {
+        l if l.starts_with("profiled") => "Building the bridge…",
+        l if l.starts_with("bridged") => "Recording original behavior…",
+        l if l.starts_with("recorded") => "Preparing the port…",
+        l if l.starts_with("handing") => "Writing and building the Rust port…",
+        l if l.starts_with("diff:") => "Checking replay and quality gates…",
+        l if l.starts_with("gate passed") => "Benchmarking the port…",
+        _ => "Running Rust Anything…",
+    }
+}
+
+// Exclude raw commands, paths and agent output from the live display.
+fn event_of(event: &str) -> Option<String> {
+    Some(if event.starts_with("profiled") {
+        "Profile complete".to_owned()
+    } else if event.starts_with("bridged") {
+        "Bridge created".to_owned()
+    } else if event.starts_with("handing") {
+        "Task sent to adapter".to_owned()
+    } else if event.starts_with("gate passed") {
+        "Quality gate passed".to_owned()
+    } else if let Some(n) = event
+        .strip_prefix("captured ")
+        .and_then(|v| v.split_whitespace().next())
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        format!("{n} workload calls captured")
+    } else if let Some(n) = event
+        .strip_prefix("recorded ")
+        .and_then(|v| v.split_whitespace().next())
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        format!("{n} cases recorded")
+    } else if let Some((a, b)) = event
+        .strip_prefix("diff: ")
+        .and_then(|v| v.split_whitespace().next())
+        .and_then(|v| v.split_once('/'))
+        .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)))
+    {
+        format!("{a}/{b} cases matched")
+    } else {
+        return None;
+    })
+}
+
+#[cfg(test)]
 fn progress(folder: &Path) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = fs::File::open(folder.join("run.log")).ok()?;
@@ -837,54 +884,59 @@ fn progress(folder: &Path) -> Option<String> {
     file.take(8192).read_to_end(&mut buf).ok()?;
     let log = String::from_utf8_lossy(&buf);
     let line = log.lines().rev().find_map(|l| l.strip_prefix("go: "))?;
-    let stage = match line {
-        l if l.starts_with("profiled") => "Building the bridge…",
-        l if l.starts_with("bridged") => "Recording original behavior…",
-        l if l.starts_with("recorded") => "Preparing the port…",
-        l if l.starts_with("handing") => "Writing and building the Rust port…",
-        l if l.starts_with("diff:") => "Checking replay and quality gates…",
-        l if l.starts_with("gate passed") => "Benchmarking the port…",
-        _ => "Running Rust Anything…",
-    };
-    let mut events = vec![stage.to_owned()];
-    // Exclude raw commands, paths and agent output from the live display.
+    let mut events = vec![stage_of(line).to_owned()];
     for event in log.lines().rev().filter_map(|l| l.strip_prefix("go: ")) {
-        let entry = if event.starts_with("profiled") {
-            "Profile complete".to_owned()
-        } else if event.starts_with("bridged") {
-            "Bridge created".to_owned()
-        } else if event.starts_with("handing") {
-            "Task sent to adapter".to_owned()
-        } else if event.starts_with("gate passed") {
-            "Quality gate passed".to_owned()
-        } else if let Some(n) = event
-            .strip_prefix("captured ")
-            .and_then(|v| v.split_whitespace().next())
-            .and_then(|v| v.parse::<u64>().ok())
-        {
-            format!("{n} workload calls captured")
-        } else if let Some(n) = event
-            .strip_prefix("recorded ")
-            .and_then(|v| v.split_whitespace().next())
-            .and_then(|v| v.parse::<u64>().ok())
-        {
-            format!("{n} cases recorded")
-        } else if let Some((a, b)) = event
-            .strip_prefix("diff: ")
-            .and_then(|v| v.split_whitespace().next())
-            .and_then(|v| v.split_once('/'))
-            .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)))
-        {
-            format!("{a}/{b} cases matched")
-        } else {
-            continue;
-        };
-        events.push(entry);
+        events.extend(event_of(event));
         if events.len() == 9 {
             break;
         }
     }
     Some(events.join("\n"))
+}
+
+/// Reads run.log once, remembering the offset, the unfinished last line and the
+/// newest stage and events, so each poll only touches the bytes added since.
+#[derive(Default)]
+struct LogTail {
+    pos: u64,
+    rest: Vec<u8>,
+    stage: Option<&'static str>,
+    events: std::collections::VecDeque<String>,
+}
+
+impl LogTail {
+    fn poll(&mut self, folder: &Path) -> Option<String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = fs::File::open(folder.join("run.log")).ok()?;
+        if file.metadata().ok()?.len() < self.pos {
+            *self = Self::default();
+        }
+        file.seek(SeekFrom::Start(self.pos)).ok()?;
+        let mut buf = std::mem::take(&mut self.rest);
+        self.pos += file.read_to_end(&mut buf).ok()? as u64;
+        let end = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        self.rest = buf.split_off(end);
+        if self.rest.len() > 1 << 20 {
+            self.rest.clear();
+        }
+        for line in String::from_utf8_lossy(&buf).lines() {
+            let Some(event) = line.strip_prefix("go: ") else {
+                continue;
+            };
+            self.stage = Some(stage_of(event));
+            if let Some(e) = event_of(event) {
+                self.events.push_front(e);
+                self.events.truncate(8);
+            }
+        }
+        let stage = self.stage?;
+        Some(
+            std::iter::once(stage)
+                .chain(self.events.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    }
 }
 
 impl Form {
@@ -1158,9 +1210,10 @@ impl Form {
         let folder = dir.keep();
         if let Some(tx) = &self.updates {
             let mut last = String::new();
+            let mut tail = LogTail::default();
             let _ = tx.unbounded_send("Profiling the workload…".into());
             while matches!(child.try_wait(), Ok(None)) {
-                if let Some(stage) = progress(&folder)
+                if let Some(stage) = tail.poll(&folder)
                     && stage != last
                 {
                     last = stage.clone();
@@ -1271,6 +1324,88 @@ mod tests {
             progress(root.path()).unwrap(),
             "Checking replay and quality gates…\n1211/1211 cases matched\n1000 workload calls captured"
         );
+    }
+    fn append(dir: &Path, bytes: &[u8]) {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("run.log"))
+            .unwrap();
+        f.write_all(bytes).unwrap();
+    }
+    fn big_log(n: usize) -> String {
+        let mut log = String::new();
+        for i in 0..n {
+            log += &format!("noise line {i} héllo wörld {}\n", "x".repeat(40));
+            log += &match i % 4 {
+                0 => format!("go: captured {i} real calls\n"),
+                1 => format!("go: recorded {i} cases\n"),
+                2 => format!("go: diff: {i}/{i} cases match\n"),
+                _ => "go: something else\n".to_owned(),
+            };
+        }
+        log + "go: gate passed\n"
+    }
+    #[test]
+    fn incremental_progress_keeps_partial_lines_and_split_chars() {
+        let root = tempfile::tempdir().unwrap();
+        let mut tail = LogTail::default();
+        assert_eq!(tail.poll(root.path()), None);
+        let bytes = "go: captured 7 réal calls\n".as_bytes();
+        let cut = bytes.iter().position(|&b| b == 0xC3).unwrap() + 1;
+        append(root.path(), &bytes[..cut]);
+        assert_eq!(tail.poll(root.path()), None);
+        append(root.path(), &bytes[cut..cut + 3]);
+        assert_eq!(tail.poll(root.path()), None);
+        append(root.path(), &bytes[cut + 3..]);
+        assert_eq!(
+            tail.poll(root.path()).unwrap(),
+            "Running Rust Anything…\n7 workload calls captured"
+        );
+        append(root.path(), b"go: gate");
+        assert_eq!(tail.poll(root.path()).unwrap().lines().count(), 2);
+        append(root.path(), b" passed\r\n");
+        assert_eq!(
+            tail.poll(root.path()).unwrap(),
+            "Benchmarking the port…\nQuality gate passed\n7 workload calls captured"
+        );
+        assert_eq!(tail.poll(root.path()), progress(root.path()));
+    }
+    #[test]
+    fn incremental_progress_restarts_after_truncation() {
+        let root = tempfile::tempdir().unwrap();
+        let mut tail = LogTail::default();
+        append(
+            root.path(),
+            b"go: profiled a long first run of the log\ngo: bridged\n",
+        );
+        assert!(tail.poll(root.path()).unwrap().starts_with("Recording"));
+        fs::write(root.path().join("run.log"), "go: handing off\n").unwrap();
+        assert_eq!(
+            tail.poll(root.path()).unwrap(),
+            "Writing and building the Rust port…\nTask sent to adapter"
+        );
+        fs::write(root.path().join("run.log"), "").unwrap();
+        assert_eq!(tail.poll(root.path()), None);
+    }
+    #[test]
+    fn incremental_progress_matches_full_read_on_a_large_log() {
+        let root = tempfile::tempdir().unwrap();
+        let log = big_log(40_000);
+        assert!(log.len() > 3_000_000);
+        let mut tail = LogTail::default();
+        let mut ends = 0;
+        // Uneven chunks that land inside lines and multi-byte chars.
+        for chunk in log.as_bytes().chunks(65_537) {
+            append(root.path(), chunk);
+            tail.poll(root.path());
+            ends += 1;
+        }
+        assert!(ends > 40);
+        let full = progress(root.path()).unwrap();
+        assert_eq!(tail.poll(root.path()).unwrap(), full);
+        assert!(full.starts_with("Benchmarking the port…\nQuality gate passed"));
     }
     #[test]
     fn settings_survive_project_changes() {
