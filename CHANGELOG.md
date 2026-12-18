@@ -13,6 +13,7 @@
 - CLI run reports now show how many duplicate inputs the recorder omitted.
 - Added an Open run folder button on every platform that opens the actual run folder in the file manager, and shows a message if the folder was deleted.
 - Added generated and workload call counts next to the replay result, with a warning when no workload calls were captured.
+- Added a plain "Performance was not measured" line to verified runs and CLI/HTTP replays that have no speed result, and a separate "Slower than the original" line for measured slowdowns.
 
 ## [0.2.0](https://github.com/erkamyaman/rustify/releases/tag/v0.2.0)
 

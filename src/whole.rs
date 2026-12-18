@@ -340,7 +340,7 @@ fn migrate(form: &Form, root: &Path, tool: &Path, args: &[String]) -> io::Result
         if passed {
             fs::write(root.join("report.json"), &replay.stdout)?;
             return Ok(format!(
-                "Recorded cases matched\n{n}/{n} cases matched\nReview work/rust-port and replay-{turn}/rustify-app. {limited} Original unchanged.{duplicates}"
+                "Recorded cases matched\n{n}/{n} cases matched\nPerformance was not measured. Matching outputs do not show it is faster.\nReview work/rust-port and replay-{turn}/rustify-app. {limited} Original unchanged.{duplicates}"
             ));
         }
         if turn == attempts {

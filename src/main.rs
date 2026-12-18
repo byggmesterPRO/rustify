@@ -1458,12 +1458,18 @@ fn summary(ok: bool, data: &serde_json::Value) -> String {
                 .map(String::from),
         );
     }
-    if verified
-        && let Some(speed) = data["speedup"]
-            .as_f64()
-            .filter(|v| v.is_finite() && *v > 0.0)
-    {
-        lines.push(format!("Function speedup in this run: {speed:.2}×"));
+    let speed = data["speedup"]
+        .as_f64()
+        .filter(|v| v.is_finite() && *v > 0.0);
+    match speed {
+        Some(x) if x < 1.0 && (verified || stage == "slower") => {
+            lines.push(format!("Slower than the original in this run: {x:.2}×"))
+        }
+        Some(x) if verified => lines.push(format!("Function speedup in this run: {x:.2}×")),
+        None if verified => lines.push(
+            "Performance was not measured. Matching outputs do not show it is faster.".into(),
+        ),
+        _ => {}
     }
     for key in ["task", "next"] {
         if let Some(s) = data[key].as_str() {
@@ -1680,6 +1686,37 @@ mod tests {
         assert!(summary(false, &valid).starts_with("No verified"));
         assert!(summary(true, &valid).contains("22/22"));
         assert!(summary(true, &json!({"stage":"waiting_for_port"})).starts_with("Task prepared"));
+    }
+    #[test]
+    fn performance_states_are_separate() {
+        let base = json!({"stage":"passed","cases":4,"matched":4});
+        let none = summary(true, &base);
+        assert!(none.contains("Performance was not measured"));
+        assert!(!none.contains("speedup"));
+        for bad in [json!(null), json!(0.0), json!(-1.0), json!("fast")] {
+            let mut d = base.clone();
+            d["speedup"] = bad;
+            let out = summary(true, &d);
+            assert!(
+                out.contains("not measured") && !out.contains("speedup"),
+                "{out}"
+            );
+        }
+        let mut slow = json!({"stage":"slower","cases":4,"matched":4,"speedup":0.5});
+        let out = summary(true, &slow);
+        assert!(out.starts_with("Slower than the original. Left off."));
+        assert!(out.contains("Slower than the original in this run: 0.50×"));
+        assert!(!out.contains("not measured") && !out.contains("speedup"));
+        slow["speedup"] = json!(1.0);
+        slow["stage"] = json!("on");
+        let fast = summary(
+            true,
+            &json!({"stage":"on","cases":4,"matched":4,"speedup":2.5}),
+        );
+        assert!(
+            fast.contains("Function speedup in this run: 2.50×") && !fast.contains("not measured")
+        );
+        assert!(!summary(true, &slow).contains("not measured"));
     }
 
     #[test]
