@@ -2554,10 +2554,13 @@ fn is_linked_worktree(dir: &Path) -> bool {
             })
         })
         .is_some_and(|gitdir| {
-            let parts: Vec<_> = gitdir.split('/').collect();
+            // Exactly `<repo>/.git/worktrees/<name>`: a submodule inside a worktree
+            // continues with `/modules/...` after the name.
+            let parts: Vec<_> = gitdir.trim_end_matches('/').split('/').collect();
             parts
-                .windows(2)
-                .any(|w| w[0] == ".git" && w[1] == "worktrees")
+                .rchunks(3)
+                .next()
+                .is_some_and(|w| w.len() == 3 && w[0] == ".git" && w[1] == "worktrees")
         })
 }
 
@@ -3531,6 +3534,21 @@ mod tests {
         )
         .unwrap();
         assert!(!is_linked_worktree(root.path()));
+        for (gitdir, linked) in [
+            ("C:/repo/.git/worktrees/wt", true),
+            ("C:\\repo\\.git\\worktrees\\wt\\", true),
+            ("../main/.git/worktrees/linked/modules/lib", false),
+            ("C:/repo/.git/modules/lib", false),
+            ("C:/repo/.git/worktrees", false),
+        ] {
+            fs::write(root.path().join(".git"), format!("gitdir: {gitdir}\n")).unwrap();
+            assert_eq!(is_linked_worktree(root.path()), linked, "{gitdir}");
+        }
+        fs::write(
+            root.path().join(".git"),
+            format!("gitdir: {}\n", moved.join("modules/lib").display()),
+        )
+        .unwrap();
         let form = Form {
             source: Some(root.path().into()),
             workload: "fixture-workload".into(),
