@@ -11,7 +11,7 @@
 
 [Download 0.2.0 for Mac](https://github.com/erkamyaman/rustify/releases/tag/v0.2.0) · [Desktop guide](https://rustanything.ai/docs/guides/rustify) · [Rust Anything](https://rustanything.ai)
 
-[Whole apps](#whole-app-migration) · [Claude Code](#how-rustify-works-with-claude-code) · [Install](#install) · [Try it](#try-it) · [Results](#results) · [Coding tools](#coding-tools) · [Privacy](#security-and-privacy) · [Contribute](#contributing) · [Sponsors](#rust-anything-sponsors)
+[Whole apps](#whole-app-migration) · [Is Rust worth it?](#is-rust-worth-it) · [Claude Code](#how-rustify-works-with-claude-code) · [Install](#install) · [Try it](#try-it) · [Results](#results) · [Coding tools](#coding-tools) · [Privacy](#security-and-privacy) · [Contribute](#contributing) · [Sponsors](#rust-anything-sponsors)
 
 ## Whole app migration
 
@@ -26,6 +26,16 @@ Turn on **Compare JSON by value** to ignore object key order and spacing in CLI 
 The demo uses a deterministic local adapter. Playback timing is edited. The Python CLI matched 12 of 12 cases. A separate HTTP test matched both requests. A match only covers the cases you run. Review the code in `work/rust-port` before switching over.
 
 [Add CLI inputs or HTTP requests](docs/rustify.md#whole-app-migration) · [See the integration tests](src/whole.rs)
+
+## Is Rust worth it?
+
+Open **Assess** (⌘5), choose a folder, enter the command that runs a realistic workload and a target, for example 1.3x. Pick **Hot functions**, **Whole CLI app** or **HTTP server**, then click **Measure**. Rustify runs the workload once with `rust-anything profile` and shows where the time goes: each portable function's share of the run and its ceiling, the most the whole run could speed up if that function took no time. For a whole app it also counts the source files and lines, times the runtime's own startup and measures peak memory.
+
+With a [Rust Anything Pro](https://rustanything.ai/pro) key, **Score with Pro** turns the measurement into a verdict, a realistic speedup range and the token cost of each plan, based on recorded ports. Only refs (u1, d1...), numbers and public package names are sent. Function and file names stay on your computer, and **Show what is sent** prints the exact request first.
+
+![Rustify measuring a Python project, scoring it with Pro, then assessing it as a whole CLI app](assets/assess.gif)
+
+The frames are rendered from Rustify's own views with sample data. Without Pro, `rust-anything worth-it . -- <workload>` gives the free first answer in a terminal: it says when to keep the original.
 
 ## How Rustify works with Claude Code
 
