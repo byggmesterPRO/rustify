@@ -91,7 +91,7 @@ Open **Settings** to show or hide the workflow stages and live log for this sess
 
 **Verified and enabled in the copy** means the port passed the recorded cases and the checks for that run. Review the changes before bringing them into your project. A match only covers the inputs tested.
 
-**Replay mismatch** means at least one result differed. Check the failing input before changing the implementation. If every call matched but the port was slower, Rust Anything leaves the port off. Try a larger unit of work to reduce the cost of crossing the language boundary.
+**Replay mismatch** means at least one result differed. When a whole app migration ends with an incomplete replay, the run report names the first failing case with its expected and actual values (cut at 300 characters); the input is hidden until you press Show input. Check the failing input before changing the implementation. If every call matched but the port was slower, Rust Anything leaves the port off. Try a larger unit of work to reduce the cost of crossing the language boundary.
 
 Use **Copy report** to save the result. On macOS, copies and logs live in `~/Library/Application Support/Rustify RA/ports`. Review logs for sensitive information before sharing. Remove old copies when finished.
 

@@ -63,6 +63,41 @@ fn duplicate_notice(capture: &Value) -> String {
         Some(n) => format!("\n{n} duplicate inputs omitted. See record.json for details."),
     }
 }
+fn shown(s: &str) -> String {
+    let mut out: String = s.chars().take(300).collect();
+    if s.chars().nth(300).is_some() {
+        out.push('…');
+    }
+    out
+}
+
+pub fn first_mismatch(report: &Value) -> Option<String> {
+    let case = report["failures"].get(0)?;
+    let problem = case["problems"].get(0)?;
+    let name = case["case"].as_str()?;
+    let field = problem["field"].as_str().unwrap_or("output");
+    let at = &problem["at"];
+    let mut out = format!("First mismatch: {name}, {field}");
+    if let (Some(line), Some(col)) = (at["line"].as_u64(), at["column"].as_u64()) {
+        out += &format!(", line {line}, column {col}");
+    }
+    let detail = problem["detail"].as_str().unwrap_or_default();
+    let cut = |s: &str| shown(s.trim_end_matches(['\u{240d}', '\r']));
+    for (label, key, mark) in [("Expected", "expected", "- "), ("Actual", "actual", "+ ")] {
+        let value = at["context"][key]
+            .as_str()
+            .map(cut)
+            .or_else(|| detail.lines().find_map(|l| l.strip_prefix(mark)).map(cut));
+        if let Some(v) = value {
+            out += &format!("\n{label}: {v}");
+        }
+    }
+    if let Some(args) = case["args"].as_array().filter(|a| !a.is_empty()) {
+        let args: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
+        out += &format!("\nInput: {}", shown(&args.join(" ")));
+    }
+    Some(out)
+}
 
 fn agent(form: &Form, work: &Path, prompt: &str, log: &fs::File) -> io::Result<()> {
     let mut cmd = command(Path::new(&form.agent), work);
@@ -310,8 +345,11 @@ fn migrate(form: &Form, root: &Path, tool: &Path, args: &[String]) -> io::Result
         }
         if turn == attempts {
             fs::write(root.join("report.json"), &replay.stdout)?;
+            let first = first_mismatch(&report)
+                .map(|m| format!("\n{m}"))
+                .unwrap_or_default();
             return Ok(format!(
-                "App replay incomplete\n{} of {n} matched. Review report.json before using this port.{duplicates}",
+                "App replay incomplete\n{} of {n} matched. Review report.json before using this port.{duplicates}{first}",
                 report["passed"]
             ));
         }
@@ -330,6 +368,55 @@ fn migrate(form: &Form, root: &Path, tool: &Path, args: &[String]) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn real_failure() -> Value {
+        json!({"build":["./rustify-app"],"passed":0,"total":2,"skipped":0,"failures":[{
+            "case":"one","args":["hello","world"],"problems":[{
+                "field":"stdout","detail":"- HELLO WORLD␍\n+ hello world␍\n",
+                "at":{"channel":"stdout","kind":"text","line":1,"column":1,
+                    "offset":{"char":0,"byte":0},"expected_len":13,"actual_len":13,
+                    "context":{"expected":"⟨H⟩ELLO WORLD\r","actual":"⟨h⟩ello world\r"},
+                    "cause":"letter case"}}]},
+            {"case":"two","args":["x"],"problems":[]}],"fallback":null})
+    }
+
+    #[test]
+    fn first_mismatch_names_case_and_values() {
+        let text = first_mismatch(&real_failure()).unwrap();
+        assert_eq!(
+            text,
+            "First mismatch: one, stdout, line 1, column 1\nExpected: ⟨H⟩ELLO WORLD\nActual: ⟨h⟩ello world\nInput: hello world"
+        );
+    }
+
+    #[test]
+    fn first_mismatch_falls_back_to_the_diff_and_caps_values() {
+        let mut v = real_failure();
+        v["failures"][0]["problems"][0]["at"] = Value::Null;
+        let text = first_mismatch(&v).unwrap();
+        assert!(text.starts_with(
+            "First mismatch: one, stdout\nExpected: HELLO WORLD\nActual: hello world\n"
+        ));
+        let long = "x".repeat(5000);
+        v["failures"][0]["problems"][0]["detail"] = json!(format!("- {long}\n+ y\n"));
+        v["failures"][0]["args"] = json!([long]);
+        let text = first_mismatch(&v).unwrap();
+        assert!(text.chars().count() < 800, "{}", text.chars().count());
+        assert!(text.contains('…'));
+    }
+
+    #[test]
+    fn first_mismatch_without_detail_adds_nothing() {
+        for v in [
+            json!({}),
+            json!({"failures":[]}),
+            json!({"failures":[{"case":"a","args":[],"problems":[]}]}),
+        ] {
+            assert_eq!(first_mismatch(&v), None);
+        }
+        let bare = json!({"failures":[{"case":"a","args":[],"problems":[{"field":"status"}]}]});
+        assert_eq!(first_mismatch(&bare).unwrap(), "First mismatch: a, status");
+    }
 
     #[test]
     fn duplicate_notice_only_shows_the_count() {

@@ -8,6 +8,7 @@
 - Added the short Git commit and a warning about staged, unstaged and untracked files under the chosen project.
 - Explained why a newly initialized repository with no commit cannot run and how to make the first commit.
 - Added a preview of the executable and each argument under the workload field, with warnings for unmatched quotes and for pipes, redirects or chained commands that would be passed as plain arguments.
+- Added the first replay mismatch to the run report of a whole app migration, with the expected and actual values capped in length and the input kept behind a Show input button.
 - Added the MIT license to desktop packaging and documented how to contribute and report security issues.
 - CLI run reports now show how many duplicate inputs the recorder omitted.
 - Added an Open run folder button on every platform that opens the actual run folder in the file manager, and shows a message if the folder was deleted.

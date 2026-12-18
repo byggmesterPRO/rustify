@@ -271,6 +271,13 @@ enum Message {
     Port(Action),
 }
 impl Form {
+    fn copy_text(&self) -> String {
+        self.result
+            .lines()
+            .filter(|l| self.show_input || !l.starts_with("Input: "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
     fn view(&self) -> Element<'_, Message> {
         let head = row![
             iced::widget::image(iced::widget::image::Handle::from_bytes(
@@ -509,6 +516,27 @@ impl Form {
                 if counts(line).is_some() {
                     continue;
                 }
+                if let Some(input) = line.strip_prefix("Input: ") {
+                    info = info.push(
+                        button(if self.show_input {
+                            "Hide input"
+                        } else {
+                            "Show input"
+                        })
+                        .padding([6, 12])
+                        .style(key(false, false))
+                        .on_press(Message::Port(Action::Input)),
+                    );
+                    if self.show_input {
+                        info = info.push(
+                            text(format!("Input: {input}"))
+                                .size(15)
+                                .color(PAPER)
+                                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                        );
+                    }
+                    continue;
+                }
                 info = info.push(
                     text(line)
                         .size(15)
@@ -681,6 +709,7 @@ enum Action {
     Run,
     Finished(String, Option<PathBuf>),
     Copy,
+    Input,
     Reveal,
 }
 
@@ -706,6 +735,7 @@ struct Form {
     started: Option<std::time::Instant>,
     elapsed: std::time::Duration,
     result: String,
+    show_input: bool,
     run_dir: Option<PathBuf>,
     note: String,
 }
@@ -748,6 +778,7 @@ impl Form {
                 form.result = report;
                 form.run_dir = dir;
                 form.note.clear();
+                form.show_input = false;
             }
             Action::Progress(step) => form.progress = step,
             _ if form.busy => {}
@@ -833,7 +864,8 @@ impl Form {
                     Err(e) => e,
                 };
             }
-            Action::Copy => return iced::clipboard::write(form.result.clone()),
+            Action::Input => form.show_input = !form.show_input,
+            Action::Copy => return iced::clipboard::write(form.copy_text()),
             Action::Run if form.trusted => {
                 let mut request = form.clone();
                 form.progress = "Copying the latest commit…".into();
@@ -1594,6 +1626,21 @@ mod tests {
         assert_eq!(f.note, "The run folder no longer exists.");
         let _ = f.update(Message::Port(Action::Function("f".into())));
         assert!(f.run_dir.is_none() && f.note.is_empty());
+    }
+    #[test]
+    fn copied_report_keeps_the_input_hidden_until_shown() {
+        let mut f = Form {
+            result: "App replay incomplete\nFirst mismatch: one, stdout\nInput: secret".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            f.copy_text(),
+            "App replay incomplete\nFirst mismatch: one, stdout"
+        );
+        let _ = f.update(Message::Port(Action::Input));
+        assert!(f.copy_text().ends_with("Input: secret"));
+        let _ = f.update(Message::Port(Action::Finished("done".into(), None)));
+        assert!(!f.show_input);
     }
     #[test]
     fn manual_handoff_never_starts_an_agent() {
