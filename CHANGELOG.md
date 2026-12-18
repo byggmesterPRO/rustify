@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added tests that a linked Git worktree supplies its own checked-out commit to the run copy, and a clear message when the worktree's main repository is gone.
+
 ## [0.3.0](https://github.com/erkamyaman/rustify/releases/tag/v0.3.0)
 
 - Added the Assess page (⌘5): is Rust worth it for this project? Rustify runs a realistic workload once with `rust-anything profile` and shows each portable function's share of the run and its ceiling.
@@ -17,7 +19,6 @@
 - Added checks that run formatting, Clippy and the tests on Linux, macOS and Windows for every pull request.
 - Added a check of the workload command's runtime (Python, Node.js, Go, Ruby, Java) that shows the resolved executable or a missing-runtime hint before a run; other commands run as before.
 - Added the short Git commit and a warning about staged, unstaged and untracked files under the chosen project.
-- Added tests that a linked Git worktree supplies its own checked-out commit to the run copy, and a clear message when the worktree's main repository is gone.
 - Explained why a newly initialized repository with no commit cannot run and how to make the first commit.
 - Added a preview of the executable and each argument under the workload field, with warnings for unmatched quotes and for pipes, redirects or chained commands that would be passed as plain arguments.
 - Added the first replay mismatch to the run report of a whole app migration, with the expected and actual values capped in length and the input kept behind a Show input button.
