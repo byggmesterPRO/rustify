@@ -1435,6 +1435,20 @@ fn summary(ok: bool, data: &serde_json::Value) -> String {
     if let (Some(m), Some(c)) = (matched, cases) {
         lines.push(format!("{m}/{c} recorded calls matched."));
     }
+    if let Some(facts) = data["recording"].as_object() {
+        let count = |k: &str| facts.get(k).and_then(|v| v.as_u64());
+        match (count("generated"), count("captured")) {
+            (Some(g), c) => {
+                let c = c.unwrap_or(0);
+                lines.push(format!("{g} generated inputs · {c} workload calls"));
+                if c == 0 {
+                    lines.push("Warning: no workload calls were captured, so these cases do not show real usage.".into());
+                }
+            }
+            (None, Some(c)) => lines.push(format!("{c} workload calls")),
+            (None, None) => {}
+        }
+    }
     if let Some(errors) = data["failed_checks"].as_array() {
         lines.extend(
             errors
@@ -1443,14 +1457,6 @@ fn summary(ok: bool, data: &serde_json::Value) -> String {
                 .take(4)
                 .map(String::from),
         );
-    }
-    if let Some(facts) = data["recording"].as_object()
-        && let Some(generated) = facts.get("generated").and_then(|v| v.as_u64())
-    {
-        lines.push(format!(
-            "{generated} generated inputs · {} workload calls",
-            facts.get("captured").and_then(|v| v.as_u64()).unwrap_or(0)
-        ));
     }
     if verified
         && let Some(speed) = data["speedup"]
@@ -1708,6 +1714,34 @@ mod tests {
         ] {
             assert!(preview(c).last().unwrap().starts_with("Warning"), "{c}");
         }
+    }
+    #[test]
+    fn separate_generated_from_observed_coverage() {
+        let run = |rec: serde_json::Value| {
+            summary(
+                true,
+                &json!({"stage":"on","cases":1211,"matched":1211,"recording":rec}),
+            )
+        };
+        let warning = "Warning: no workload calls were captured";
+        let go = run(json!({"cases":1211,"generated":1211,"threw":0}));
+        assert!(go.contains("1211/1211 recorded calls matched."));
+        assert!(go.contains("1211 generated inputs · 0 workload calls"));
+        assert!(go.contains(warning));
+        let py = run(json!({"cases":1211,"generated":211,"captured":1000,"threw":0}));
+        assert!(py.contains("211 generated inputs · 1000 workload calls"));
+        assert!(!py.contains(warning));
+        let observed = run(json!({"cases":1000,"captured":1000,"threw":0}));
+        assert!(observed.contains("1000 workload calls") && !observed.contains(warning));
+        for rec in [
+            json!({"cases":1211,"threw":0}),
+            json!({}),
+            json!({"generated":"x"}),
+        ] {
+            let text = run(rec);
+            assert!(!text.contains("generated inputs") && !text.contains(warning));
+        }
+        assert!(!summary(true, &json!({"stage":"on","cases":3,"matched":3})).contains(warning));
     }
 
     #[test]
