@@ -2568,6 +2568,61 @@ fn measure(
     Ok(m)
 }
 
+// Submodule folders: a clone leaves them empty, and the project may need their files.
+// Read from the index only. Nothing is fetched.
+fn missing_submodules(repo: &Path) -> Vec<String> {
+    let Some(out) = process("git")
+        .current_dir(repo)
+        .args(["ls-files", "--stage", "-z"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter_map(|entry| {
+            let (info, path) = entry.split_once('\t')?;
+            info.starts_with("160000 ").then_some(path)
+        })
+        .filter(|path| {
+            fs::read_dir(repo.join(path)).map_or(true, |mut entries| entries.next().is_none())
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+fn submodule_note(repo: &Path) -> String {
+    let paths = missing_submodules(repo);
+    if paths.is_empty() {
+        return String::new();
+    }
+    let shown: Vec<_> = paths.iter().take(5).map(String::as_str).collect();
+    let more = paths.len().saturating_sub(shown.len());
+    format!(
+        "Warning: {} Git submodule{} empty in the copy: {}{}. The command may need their files. Rustify does not fetch them. To include them, run git submodule update --init in {} yourself, or commit the files into the project.",
+        paths.len(),
+        if paths.len() == 1 { " is" } else { "s are" },
+        shown.join(", "),
+        if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        },
+        repo.display()
+    )
+}
+
+fn with_note(text: String, note: &str) -> String {
+    if note.is_empty() {
+        text
+    } else {
+        format!("{text}\n{note}")
+    }
+}
+
 // A linked worktree keeps a `.git` file instead of a folder. Cloning it copies the
 // commit that worktree has checked out, not the commit of the repository it belongs to.
 fn clone_project(source: &Path, repo: &Path) -> Result<(), String> {
@@ -3270,61 +3325,71 @@ impl Form {
         {
             return Err("Commit your source before running.".into());
         }
+        let note = submodule_note(&repo);
         if self.scope != Scope::Function {
             let root = dir.keep();
             *kept = Some(root.clone());
-            return whole::run(self, root, tool, &args);
+            return whole::run(self, root, tool, &args)
+                .map(|s| with_note(s, &note))
+                .map_err(|e| with_note(e, &note));
         }
-        let log = fs::File::create(dir.path().join("run.log")).map_err(|e| e.to_string())?;
-        let report = fs::File::create(dir.path().join("report.json")).map_err(|e| e.to_string())?;
-        let mut cmd = process(tool);
-        cmd.env("PATH", tool_path())
-            .current_dir(&repo)
-            .args(["go", "--json"]);
-        if !self.function.trim().is_empty() {
-            cmd.args(["--function", self.function.trim()]);
-        }
-        if !self.agent.is_empty() {
-            let agent = if !self.custom && self.agent == "opencode" {
-                "opencode run"
-            } else {
-                &self.agent
-            };
-            cmd.args(["--agent", agent]);
-        }
-        let mut child = cmd
-            .arg("--")
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(log)
-            .stdout(report)
-            .spawn()
-            .map_err(|e| format!("Could not start Rust Anything. {e}"))?;
-        let folder = dir.keep();
-        *kept = Some(folder.clone());
-        track(child.id(), true);
-        if let Some(tx) = &self.updates {
-            let mut last = String::new();
-            let mut tail = LogTail::default();
-            let _ = tx.unbounded_send("Profiling the workload…".into());
-            while matches!(child.try_wait(), Ok(None)) {
-                if let Some(stage) = tail.poll(&folder)
-                    && stage != last
-                {
-                    last = stage.clone();
-                    let _ = tx.unbounded_send(stage);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(300));
+        // Errors carry the submodule warning too: it was computed before anything could fail.
+        let function_run = || -> Result<String, String> {
+            let log = fs::File::create(dir.path().join("run.log")).map_err(|e| e.to_string())?;
+            let report =
+                fs::File::create(dir.path().join("report.json")).map_err(|e| e.to_string())?;
+            let mut cmd = process(tool);
+            cmd.env("PATH", tool_path())
+                .current_dir(&repo)
+                .args(["go", "--json"]);
+            if !self.function.trim().is_empty() {
+                cmd.args(["--function", self.function.trim()]);
             }
-        }
-        let status = child.wait();
-        track(child.id(), false);
-        let status = status.map_err(|e| format!("{e} in {}", folder.display()))?;
-        let shown = report_text(status.success(), &folder.join("report.json"));
-        Ok(format!(
-            "{shown}\nFiles and run.log in {}",
-            folder.display()
-        ))
+            if !self.agent.is_empty() {
+                let agent = if !self.custom && self.agent == "opencode" {
+                    "opencode run"
+                } else {
+                    &self.agent
+                };
+                cmd.args(["--agent", agent]);
+            }
+            let mut child = cmd
+                .arg("--")
+                .args(args)
+                .stdin(Stdio::null())
+                .stderr(log)
+                .stdout(report)
+                .spawn()
+                .map_err(|e| format!("Could not start Rust Anything. {e}"))?;
+            let folder = dir.keep();
+            *kept = Some(folder.clone());
+            track(child.id(), true);
+            if let Some(tx) = &self.updates {
+                let mut last = String::new();
+                let mut tail = LogTail::default();
+                let _ = tx.unbounded_send("Profiling the workload…".into());
+                while matches!(child.try_wait(), Ok(None)) {
+                    if let Some(stage) = tail.poll(&folder)
+                        && stage != last
+                    {
+                        last = stage.clone();
+                        let _ = tx.unbounded_send(stage);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+            }
+            let status = child.wait();
+            track(child.id(), false);
+            let status = status.map_err(|e| format!("{e} in {}", folder.display()))?;
+            let shown = report_text(status.success(), &folder.join("report.json"));
+            Ok(format!(
+                "{shown}\nFiles and run.log in {}",
+                folder.display()
+            ))
+        };
+        function_run()
+            .map(|s| with_note(s, &note))
+            .map_err(|e| with_note(e, &note))
     }
 }
 
@@ -3563,6 +3628,8 @@ mod tests {
                 "user.name=Fixture",
                 "-c",
                 "user.email=fixture@example.invalid",
+                "-c",
+                "protocol.file.allow=always",
             ])
             .args(args)
             .output()
@@ -3663,6 +3730,105 @@ mod tests {
             .unwrap_err();
         assert!(err.starts_with("Git cannot read this project"), "{err}");
         assert!(!err.contains("worktree"), "{err}");
+    }
+
+    #[test]
+    fn name_submodules_that_are_empty_in_the_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let lib = root.path().join("lib");
+        fs::create_dir(&lib).unwrap();
+        fixture_git(&lib, &["init", "-q"]);
+        fs::write(lib.join("data.txt"), "x").unwrap();
+        fixture_git(&lib, &["add", "."]);
+        fixture_git(&lib, &["commit", "-qm", "lib"]);
+        let main = root.path().join("main");
+        fs::create_dir(&main).unwrap();
+        fixture_git(&main, &["init", "-q"]);
+        fs::write(main.join("a.txt"), "a").unwrap();
+        fixture_git(&main, &["add", "."]);
+        fixture_git(
+            &main,
+            &[
+                "submodule",
+                "add",
+                "-q",
+                lib.to_str().unwrap(),
+                "vendor/my lib",
+            ],
+        );
+        fixture_git(&main, &["commit", "-qm", "with submodule"]);
+        assert!(missing_submodules(&main).is_empty());
+        assert!(submodule_note(&main).is_empty());
+        let copy = root.path().join("copy");
+        fixture_git(
+            root.path(),
+            &[
+                "clone",
+                "-q",
+                "--no-local",
+                "--depth=1",
+                "--",
+                main.to_str().unwrap(),
+                copy.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(missing_submodules(&copy), ["vendor/my lib"]);
+        let note = submodule_note(&copy);
+        assert!(note.contains("1 Git submodule is empty") && note.contains("vendor/my lib"));
+        assert!(note.contains("does not fetch"), "{note}");
+        assert!(!copy.join("vendor/my lib/data.txt").exists());
+        fixture_git(&copy, &["submodule", "update", "--init", "-q"]);
+        assert!(missing_submodules(&copy).is_empty());
+        assert_eq!(with_note("Done".into(), ""), "Done");
+        assert_eq!(with_note("Done".into(), "Warning"), "Done\nWarning");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_function_run_that_cannot_start_still_shows_the_submodule_warning() {
+        let root = tempfile::tempdir().unwrap();
+        let lib = root.path().join("lib");
+        fs::create_dir(&lib).unwrap();
+        fixture_git(&lib, &["init", "-q"]);
+        fs::write(lib.join("data.txt"), "x").unwrap();
+        fixture_git(&lib, &["add", "."]);
+        fixture_git(&lib, &["commit", "-qm", "lib"]);
+        let main = root.path().join("main");
+        fs::create_dir(&main).unwrap();
+        fixture_git(&main, &["init", "-q"]);
+        fs::write(main.join("a.txt"), "a").unwrap();
+        fixture_git(&main, &["add", "."]);
+        fixture_git(
+            &main,
+            &["submodule", "add", "-q", lib.to_str().unwrap(), "vendor"],
+        );
+        fixture_git(&main, &["commit", "-qm", "with submodule"]);
+        let form = Form {
+            source: Some(main),
+            workload: "fixture-workload".into(),
+            scope: Scope::Function,
+            trusted: true,
+            ..Default::default()
+        };
+        let err = form
+            .launch(
+                &root.path().join("ports"),
+                &root.path().join("no-such-tool"),
+            )
+            .unwrap_err();
+        assert!(err.starts_with("Could not start Rust Anything."), "{err}");
+        assert!(err.contains("1 Git submodule is empty"), "{err}");
+    }
+
+    #[test]
+    fn a_project_without_submodules_gets_no_note() {
+        let root = tempfile::tempdir().unwrap();
+        fixture_git(root.path(), &["init", "-q"]);
+        fs::write(root.path().join("a.txt"), "a").unwrap();
+        fixture_git(root.path(), &["add", "."]);
+        fixture_git(root.path(), &["commit", "-qm", "one"]);
+        assert!(missing_submodules(root.path()).is_empty());
+        assert!(missing_submodules(&root.path().join("missing")).is_empty());
     }
 
     #[test]
